@@ -14,6 +14,8 @@ import keiyoushi.source.KeiSource
 import keiyoushi.source.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -53,31 +55,51 @@ abstract class HentaiVNIsReal : KeiSource() {
     // ============================== Search ================================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val url = if (query.isNotBlank()) {
-            val searchType = filters.firstInstanceOrNull<SearchTypeFilter>()?.toUriPart() ?: "title"
-            "$baseUrl/tim-kiem".toHttpUrl().newBuilder().apply {
+        val searchType = filters.firstInstanceOrNull<SearchTypeFilter>()?.toUriPart() ?: "all"
+        val status = filters.firstInstanceOrNull<StatusFilter>()?.toUriPart().orEmpty()
+        val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart().orEmpty()
+        val genres = filters.firstInstanceOrNull<GenreFilter>()?.state.orEmpty()
+
+        val included = genres.filter { it.state == Filter.TriState.STATE_INCLUDE }.map { it.slug }
+        val excluded = genres.filter { it.state == Filter.TriState.STATE_EXCLUDE }.map { it.slug }
+
+        val url = "$baseUrl/tim-kiem".toHttpUrl().newBuilder().apply {
+            if (query.isNotBlank()) {
                 addQueryParameter("q", query)
+            }
+            if (searchType.isNotEmpty() && searchType != "all") {
                 addQueryParameter("type", searchType)
             }
-        } else {
-            val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "latest"
-            "$baseUrl/danh-sach".toHttpUrl().newBuilder().apply {
+            if (status.isNotEmpty()) {
+                addQueryParameter("status", status)
+            }
+            if (sort.isNotEmpty()) {
                 addQueryParameter("sort", sort)
             }
-        }.apply {
-            if (page > 1) addQueryParameter("page", page.toString())
+            if (included.isNotEmpty()) {
+                addQueryParameter("include", included.joinToString(","))
+            }
+            if (excluded.isNotEmpty()) {
+                addQueryParameter("exclude", excluded.joinToString(","))
+            }
+            if (page > 1) {
+                addQueryParameter("page", page.toString())
+            }
         }.build()
+
         return parseMangaPage(client.get(url, Fetch.DOCUMENT))
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen") return null
 
-        val slug = url.pathSegments.getOrNull(1) ?: return null
+        val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         val manga = SManga.create().apply {
             this.url = "/truyen/$slug"
         }
-        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
+        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+            .manga()
+            .apply { initialized = true }
     }
 
     private fun parseMangaPage(response: Response): MangasPage {
@@ -104,7 +126,7 @@ abstract class HentaiVNIsReal : KeiSource() {
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
-            manga = parseMangaDetails(document),
+            manga = parseMangaDetails(document).apply { url = manga.url },
             chapters = parseChapterList(document),
         )
     }
@@ -115,13 +137,21 @@ abstract class HentaiVNIsReal : KeiSource() {
         author = info.select("span.info:contains(Tác giả:) + span").text()
         genre = info.select("span.info:contains(Thể Loại:) ~ span a.tag").joinToString { it.text() }
         status = parseStatus(info.select("span.info:contains(Tình Trạng:) + span").text())
-        description = info.select("span.info:contains(Nội dung:) ~ p").joinToString { it.wholeText().trim() }
         thumbnail_url = document.selectFirst("div.page-ava img")?.absUrl("src")
 
         val altTitle = info.select("span.info:contains(Tên Khác:) + span").text()
-        if (altTitle.isNotBlank()) {
-            description = "Tên Khác: $altTitle\n\n$description"
-        }
+        val synopsis = info.select("p:has(span.info:contains(Nội dung:)) ~ p")
+            .joinToString("\n") { it.wholeText().trim() }
+            .trim()
+        description = buildString {
+            if (altTitle.isNotBlank()) {
+                append("Tên Khác: ", altTitle)
+            }
+            if (synopsis.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(synopsis)
+            }
+        }.ifEmpty { null }
     }
 
     private fun parseStatus(status: String?): Int = when {
@@ -133,11 +163,12 @@ abstract class HentaiVNIsReal : KeiSource() {
 
     // ============================= Chapters ===============================
 
-    private fun parseChapterList(document: Document): List<SChapter> = document.select("table.listing tbody tr").map { element ->
+    private fun parseChapterList(document: Document): List<SChapter> = document.select("table.listing tr").mapNotNull { element ->
+        val anchor = element.selectFirst("td a") ?: return@mapNotNull null
+        val href = anchor.absUrl("href").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         SChapter.create().apply {
-            val anchor = element.selectFirst("td a")!!
-            name = anchor.selectFirst("h2.chuong_t")!!.text()
-            setUrlWithoutDomain(anchor.absUrl("href"))
+            name = anchor.selectFirst("h2.chuong_t")?.text()?.takeIf { it.isNotBlank() } ?: anchor.text()
+            setUrlWithoutDomain(href)
             date_upload = dateFormat.tryParseDate(element.select("td").last()?.text())
         }
     }
@@ -155,37 +186,18 @@ abstract class HentaiVNIsReal : KeiSource() {
 
     // ============================== Filters ===============================
 
-    override fun getFilterList(data: JsonElement?): FilterList = FilterList(
-        Filter.Header("Bộ lọc 'Sắp xếp' không hoạt động khi tìm kiếm bằng từ khóa và ngược lại"),
-        Filter.Separator(),
-        SortFilter(),
-        Filter.Separator(),
-        SearchTypeFilter(),
-    )
+    override val supportsFilterFetching get() = true
 
-    private class SortFilter :
-        UriPartFilter(
-            "Sắp xếp",
-            arrayOf(
-                "Mới nhất" to "latest",
-                "Cũ nhất" to "oldest",
-                "Xem nhiều nhất" to "most-viewed",
-                "Xem ít nhất" to "least-viewed",
-            ),
-        )
+    override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/the-loai", Fetch.DOCUMENT).asJsoup()
+        .select("article.genre-entry a.genre-entry-name")
+        .mapNotNull { element ->
+            val name = element.text().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val slug = element.attr("href").removeSuffix("/").substringAfterLast("/")
+                .takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            GenreOption(name, slug)
+        }
+        .distinctBy { it.slug }
+        .toJsonElement()
 
-    private class SearchTypeFilter :
-        UriPartFilter(
-            "Tìm theo",
-            arrayOf(
-                "Tên truyện" to "title",
-                "Tác giả" to "author",
-                "Charater" to "character",
-                "Doujinshi" to "doujinshi",
-            ),
-        )
-
-    private open class UriPartFilter(displayName: String, val vals: Array<Pair<String, String>>) : Filter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
-    }
+    override fun getFilterList(data: JsonElement?): FilterList = getFilters(data?.parseAs<List<GenreOption>>())
 }
