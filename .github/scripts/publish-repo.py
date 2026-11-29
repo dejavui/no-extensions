@@ -177,6 +177,7 @@ index = index_pb2.Index(
         website="https://dejavui.github.io"
     ),
     extensionList=index_pb2.ExtensionList(extensions=final_extensions),
+    iconUrl="https://dejavui.github.io/android-chrome-192x192.png",
 )
 
 with REPO_DIR.joinpath("index.json").open("w", encoding="utf-8") as f:
