@@ -45,7 +45,7 @@ abstract class NetTruyen0209 : WPComics() {
         return parseMangaPage(client.get(url, Fetch.DOCUMENT), latestUpdatesSelector(), ::latestUpdatesFromElement)
     }
 
-    override fun popularMangaNextPageSelector(): String = "a[title=Last Page]"
+    override fun popularMangaNextPageSelector() = "ul.pagination li.active + li a"
 
     override val mangaUrlDirectory = "manga"
 
