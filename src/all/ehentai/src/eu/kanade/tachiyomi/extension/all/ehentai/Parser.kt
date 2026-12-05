@@ -5,133 +5,169 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDateTime
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import java.time.ZoneOffset
 
 object Parser {
-    data class MangaListResult(val mangasPage: MangasPage, val lastMangaId: String)
+    class ListingResult(val page: MangasPage, val nextCursor: String?)
 
-    fun parseMangaList(response: Response, ehLang: String, enforceLanguage: Boolean): MangaListResult {
+    fun parseMangaPage(response: Response, ehLang: String, enforceLanguage: Boolean): ListingResult {
         val doc = response.asJsoup()
         val mangaElements = doc.select("table.itg td.glname")
             .let { elements ->
                 if (enforceLanguage) {
                     elements.filter { element ->
-                        element.select("div[title^=language]").firstOrNull()?.let { it.text() == ehLang } ?: true
+                        element.selectFirst("div[title^=language]")?.let { it.text() == ehLang } ?: true
                     }
                 } else {
                     elements
                 }
             }
 
-        var lastId = ""
-        val parsedMangas = mangaElements.mapIndexed { i, element ->
+        val mangas = mangaElements.mapNotNull { element ->
+            val link = element.selectFirst("a") ?: return@mapNotNull null
+            val galleryTitle = link.selectFirst(".glink")?.text() ?: return@mapNotNull null
+
             SManga.create().apply {
-                element.selectFirst("a")?.apply {
-                    title = this.select(".glink").text()
-                    val href = attr("href")
-                    url = ExGalleryMetadata.normalizeUrl(href)
-                    if (i == mangaElements.lastIndex) {
-                        lastId = ExGalleryMetadata.galleryId(href)
-                    }
-                }
-                element.parent()?.selectFirst(".glthumb img")?.first()?.apply {
-                    thumbnail_url = attr("data-src").nullIfBlank() ?: attr("src")
+                title = galleryTitle
+                url = ExGalleryMetadata.normalizeUrl(link.attr("href"))
+                thumbnail_url = element.parent()?.selectFirst(".glthumb img")?.let { img ->
+                    img.absUrl("data-src").ifEmpty { img.absUrl("src") }.ifEmpty { null }
                 }
             }
         }
 
+        val nextId = doc.selectFirst("a#unext[href]")?.absUrl("href")?.toHttpUrlOrNull()?.queryParameter("next")
+            ?: doc.select("table.itg td.glname").lastOrNull()?.selectFirst("a")
+                ?.let { ExGalleryMetadata.galleryId(it.attr("href")) }
+
         val hasNextPage = doc.select("a#unext[href]").hasText()
-        return MangaListResult(MangasPage(parsedMangas, hasNextPage), lastId)
+        return ListingResult(MangasPage(mangas, hasNextPage), nextId)
     }
 
-    fun parseDetails(response: Response): SManga = with(response.asJsoup()) {
+    fun parseDetails(response: Response, storedUrl: String? = null): SManga {
+        val doc = response.asJsoup()
+        val galleryPath = response.request.url.encodedPath
         val metadata = ExGalleryMetadata().apply {
-            val galleryPath = response.request.url.encodedPath
             url = if (ExGalleryMetadata.hasToken(galleryPath)) {
                 ExGalleryMetadata.normalizeUrl(galleryPath)
             } else {
-                galleryPath
+                storedUrl ?: galleryPath
             }
-            title = select("#gn").text().nullIfBlank()?.trim()
-            altTitle = select("#gj").text().nullIfBlank()?.trim()
+            title = doc.select("#gn").text().nullIfBlank()
+            altTitle = doc.select("#gj").text().nullIfBlank()
 
-            thumbnailUrl = select("#gd1 div").attr("style").nullIfBlank()
-                ?.substringAfter("url(", "")
-                ?.substringBefore(")", "")
-                ?.nullIfBlank()
-            category = select("#gdc div").text().nullIfBlank()?.trim()?.lowercase()
-            uploader = select("#gdn").text().nullIfBlank()?.trim()
+            thumbnailUrl = doc.select("#gd1 div").attr("style").nullIfBlank()?.let {
+                it.substring(it.indexOf('(') + 1 until it.lastIndexOf(')'))
+            }
+            category = doc.select("#gdc div").text().nullIfBlank()?.lowercase()
+            uploader = doc.select("#gdn").text().nullIfBlank()
 
-            select("#gdd tr").forEach {
-                val left = it.select(".gdt1").text().nullIfBlank()?.trim()?.removeSuffix(":")?.lowercase()
-                val right = it.select(".gdt2").text().nullIfBlank()?.trim()
-
-                if (left != null && right != null) {
-                    ignore {
-                        when (left) {
-                            "posted" -> datePosted = EX_DATE_FORMATTER.tryParseDateTime(right, ZoneOffset.UTC)
-                            "visible" -> visible = right
-                            "language" -> {
-                                language = right.removeSuffix(TR_SUFFIX).trim().nullIfBlank()
-                                translated = right.endsWith(TR_SUFFIX, true)
+            doc.select("#gdd tr").forEach {
+                it.select(".gdt1")
+                    .text()
+                    .nullIfBlank()
+                    ?.let { left ->
+                        it.select(".gdt2")
+                            .text()
+                            .nullIfBlank()
+                            ?.let { right ->
+                                ignore {
+                                    when (
+                                        left.removeSuffix(":")
+                                            .lowercase()
+                                    ) {
+                                        "posted" -> datePosted = EX_DATE_FORMATTER.tryParseDateTime(right, ZoneOffset.UTC).takeIf { it != 0L }
+                                        "visible" -> visible = right.nullIfBlank()
+                                        "language" -> {
+                                            language = right.removeSuffix(TR_SUFFIX).trim().nullIfBlank()
+                                            translated = right.endsWith(TR_SUFFIX, true)
+                                        }
+                                        "file size" -> size = parseHumanReadableByteCount(right)?.toLong()
+                                        "length" -> length = right.removeSuffix("pages").trim().nullIfBlank()?.toInt()
+                                        "favorited" -> favorites = right.removeSuffix("times").trim().nullIfBlank()?.toInt()
+                                    }
+                                }
                             }
-                            "file size" -> size = parseHumanReadableByteCount(right)?.toLong()
-                            "length" -> length = right.removeSuffix("pages").trim().toIntOrNull()
-                            "favorited" -> favorites = right.removeSuffix("times").trim().toIntOrNull()
-                        }
                     }
-                }
             }
 
-            averageRating = ignore {
-                select("#rating_label").text().removePrefix("Average:").trim().toDoubleOrNull()
-            }
-            ratingCount = ignore {
-                select("#rating_count").text().trim().toIntOrNull()
+            ignore {
+                averageRating = doc.select("#rating_label")
+                    .text()
+                    .removePrefix("Average:")
+                    .trim()
+                    .nullIfBlank()
+                    ?.toDouble()
+                ratingCount = doc.select("#rating_count")
+                    .text()
+                    .nullIfBlank()
+                    ?.toInt()
             }
 
             tags.clear()
-            select("#taglist tr").forEach {
+            doc.select("#taglist tr").forEach {
                 val namespace = it.select(".tc").text().removeSuffix(":")
                 val currentTags = it.select("div").map { element ->
-                    Tag(element.text())
+                    Tag(
+                        element.text(),
+                        element.hasClass("gtl"),
+                    )
                 }
                 tags[namespace] = currentTags
             }
         }
 
-        SManga.create().apply {
+        return SManga.create().apply {
             metadata.copyTo(this)
             update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
     }
 
-    fun parseChapterPage(doc: Document): List<String> = doc.select("#gdt a").map { it.attr("href") }
+    fun parseChapterPage(doc: Document): List<String> = doc.select("#gdt a").map { it.attr("abs:href") }
 
-    fun nextPageUrl(doc: Document): String? = doc.selectFirst("table.ptt td:last-child a")
-        ?.takeIf { it.text() == ">" }
-        ?.absUrl("href")
+    fun nextPageUrl(doc: Document): String? = doc.select("a[onclick=return false]").last()?.let {
+        if (it.text() == ">") it.attr("abs:href") else null
+    }
 
-    fun parseImageUrl(response: Response, getOriginal: Boolean): String {
+    fun parseImageUrl(
+        response: Response,
+        getOriginal: Boolean,
+        isGetBakImageUrl: Boolean = true,
+    ): String {
         val doc = response.asJsoup()
         val imgUrl = doc.select("#img").attr("abs:src")
+        val nlValue = NL_REGEX.find(doc.selectFirst("#loadfail")?.attr("onclick").orEmpty())?.groupValues?.get(1)
 
         if (getOriginal) {
             val originalUrl = doc.selectFirst("a[href*=/fullimg/]")?.attr("abs:href")
             if (!originalUrl.isNullOrEmpty()) {
-                val nlValue = Regex("nl\\('(.+?)'\\)").find(doc.selectFirst("#loadfail")?.attr("onclick").orEmpty())?.groupValues?.get(1)
-                return originalUrl.toHttpUrlOrNull()?.newBuilder()
-                    ?.addQueryParameter("nl", nlValue)
-                    ?.build()
-                    ?.toString() ?: imgUrl
+                return originalUrl.toHttpUrl()
+                    .newBuilder()
+                    .addQueryParameter("nl", nlValue)
+                    .build()
+                    .toString()
             }
         }
 
-        return imgUrl
+        if (imgUrl.isEmpty()) {
+            val reason = doc.body().text().take(200).ifEmpty { "empty response" }
+            throw Exception("Could not find image on page: $reason")
+        }
+
+        if (!isGetBakImageUrl) return imgUrl
+        if (nlValue.isNullOrEmpty()) return imgUrl
+
+        val bakUrl = response.request.url.newBuilder()
+            .addQueryParameter("nl", nlValue)
+            .toString()
+
+        return "$imgUrl#$bakUrl"
     }
 
     private const val TR_SUFFIX = "TR"
+    private val NL_REGEX = Regex("""nl\\('(.+?)'\\)""")
 }

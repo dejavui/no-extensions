@@ -1,6 +1,6 @@
 package eu.kanade.tachiyomi.extension.all.ehentai
 
-/**
- * Simple tag model
- */
-data class Tag(val name: String)
+class Tag(
+    val name: String,
+    val isLowPower: Boolean = false,
+)

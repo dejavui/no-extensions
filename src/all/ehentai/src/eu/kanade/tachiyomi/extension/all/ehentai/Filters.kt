@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.extension.all.ehentai
 import android.net.Uri
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.Filter.CheckBox
+import eu.kanade.tachiyomi.source.model.FilterList
 
 /**
  * Uri filter
@@ -122,3 +123,21 @@ class AdvancedGroup :
 class EnforceLanguageFilter(default: Boolean) : CheckBox("Enforce language", default)
 
 internal open class TextFilter(name: String, val type: String, val specific: String = "") : Filter.Text(name)
+
+fun getFilters(isLangNatural: Boolean, isEnforceLanguage: Boolean) = FilterList(
+    buildList {
+        if (isLangNatural) {
+            add(EnforceLanguageFilter(isEnforceLanguage))
+        }
+        add(Favorites())
+        add(Watched())
+        add(GenreGroup())
+        add(Filter.Header("Separate tags with commas (,)"))
+        add(Filter.Header("Prepend with dash (-) to exclude"))
+        add(Filter.Header("Use 'Female Tags' or 'Male Tags' for specific categories. 'Tags' searches all categories."))
+        add(TextFilter("Tags", "tag"))
+        add(TextFilter("Female Tags", "female"))
+        add(TextFilter("Male Tags", "male"))
+        add(AdvancedGroup())
+    },
+)
