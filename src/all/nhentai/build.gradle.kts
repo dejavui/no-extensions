@@ -6,22 +6,15 @@ plugins {
 
 keiyoushi {
     name = "NHentai"
-    versionCode = 65
+    versionCode = 66
     contentWarning = ContentWarning.NSFW
     libVersion = "1.6"
 
-    val languages = listOf(
-        "all",
-        "en",
-        "zh",
-        "ja",
-    )
-
-    languages.forEach {
+    listOf("all", "en", "zh", "ja").forEach { sourceLang ->
         source {
-            lang = it
+            lang = sourceLang
             baseUrl = "https://nhentai.net"
-            if (it == "all") {
+            if (sourceLang == "all") {
                 id = 7309872737163460316L
             }
         }
