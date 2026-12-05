@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "Hitomi"
-    versionCode = 46
+    versionCode = 47
     contentWarning = ContentWarning.NSFW
     libVersion = "1.6"
 
@@ -20,5 +20,17 @@ keiyoushi {
             lang = it
             baseUrl = "https://hitomi.la"
         }
+    }
+
+    deeplink {
+        host("hitomi.la")
+        path("/doujinshi/..*")
+        path("/manga/..*")
+        path("/cg/..*")
+        path("/gamecg/..*")
+        path("/imageset/..*")
+        path("/anime/..*")
+        path("/galleries/..*")
+        path("/reader/..*")
     }
 }

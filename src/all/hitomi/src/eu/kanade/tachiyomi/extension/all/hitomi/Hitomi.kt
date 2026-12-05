@@ -1,29 +1,33 @@
 package eu.kanade.tachiyomi.extension.all.hitomi
 
 import android.util.Log
-import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
+import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
 import keiyoushi.source.SMangaUpdate
+import keiyoushi.utils.SeedRandom
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.jsonInstance
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.sha256
-import keiyoushi.utils.tryParseDateTime
+import keiyoushi.utils.tryParseZonedDateTime
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import okhttp3.Cache
 import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -32,14 +36,12 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.internal.http2.ErrorCode
 import okhttp3.internal.http2.StreamResetException
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.LinkedList
 import java.util.Locale
 import kotlin.math.min
-import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 
@@ -49,12 +51,8 @@ abstract class Hitomi : KeiSource() {
 
     // properties
 
-    private val cdnDomain = "gold-usergeneratedcontent.net"
-
-    private val ltnUrl = "https://ltn.$cdnDomain"
-
-    private val nozomiLang by lazy {
-        when (lang) {
+    private val nozomiLang: String
+        get() = when (lang) {
             "all" -> "all"
             "en" -> "english"
             "id" -> "indonesian"
@@ -81,17 +79,21 @@ abstract class Hitomi : KeiSource() {
             "ko" -> "korean"
             "zh" -> "chinese"
             "ja" -> "japanese"
-            else -> lang
+            else -> ""
         }
-    }
 
-    private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH)
+    private val cdnDomain = "gold-usergeneratedcontent.net"
 
-    private var galleriesIndexVersion: String? = null
+    private val ltnUrl = "https://ltn.$cdnDomain"
+
     private val versionMutex = Mutex()
+    private var indexVersion: String? = null
+    private var indexVersionRetrieval = 0L
 
-    private var scriptLastRetrieval: Long? = null
     private val scriptMutex = Mutex()
+
+    @Volatile
+    private var scriptLastRetrieval = 0L
 
     @Volatile
     private var scriptData: ScriptData? = null
@@ -99,38 +101,54 @@ abstract class Hitomi : KeiSource() {
     // overrides
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
-        addInterceptor(::imageUrlInterceptor)
+        addInterceptor(this@Hitomi::imageUrlInterceptor)
+        // Full nozomi files are megabytes, more than the app's own http cache holds
+        cache(Cache(File(applicationContext.cacheDir, "hitomi_cache"), 50L * 1024 * 1024))
     }
 
     override suspend fun getPopularManga(page: Int): MangasPage {
-        val entries = getGalleryIDsFromNozomi("popular", "year", nozomiLang, page.nextPageRange())
-            .toMangaList()
-
-        return MangasPage(entries, entries.size >= 24)
+        val ids = nozomiList("popular", "year", nozomiLang).readPage(page)
+        return MangasPage(ids.toMangaList(), ids.size == PAGE_SIZE)
     }
 
     override suspend fun getLatestUpdates(page: Int): MangasPage {
-        val entries = getGalleryIDsFromNozomi(null, "index", nozomiLang, page.nextPageRange())
-            .toMangaList()
-
-        return MangasPage(entries, entries.size >= 24)
+        val ids = nozomiList(null, "index", nozomiLang).readPage(page)
+        return MangasPage(ids.toMangaList(), ids.size == PAGE_SIZE)
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val res = hitomiSearch(
-            query.trim(),
-            filters,
-            nozomiLang,
-        )
+        val search = parseSearch(query, filters, nozomiLang)
 
-        val startIndex = (page - 1) * 25
-        if (startIndex >= res.size) return MangasPage(emptyList(), false)
+        if (search.isSingleList) {
+            val term = search.positive.singleOrNull()
+            val list = if (term == null) {
+                nozomiList(search.sort.first, search.sort.second, nozomiLang)
+            } else {
+                resolveTerm(term, nozomiLang)
+            }
+            val ids = list?.readPage(page, term).orEmpty()
+            return MangasPage(ids.toMangaList(), ids.size == PAGE_SIZE)
+        }
 
-        val end = min(page * 25, res.size)
-        val entries = res.subList(startIndex, end)
-            .toMangaList()
-        return MangasPage(entries, end < res.size)
+        val ids = search.galleryIds(seed = "$query|${filters.stateKey()}")
+        val start = min((page - 1) * PAGE_SIZE, ids.size)
+        val end = min(page * PAGE_SIZE, ids.size)
+        return MangasPage(ids.subList(start, end).toMangaList(), end < ids.size)
     }
+
+    private fun FilterList.stateKey() = buildString {
+        for (filter in this@stateKey) {
+            when (filter) {
+                is SelectFilter -> append(filter.state)
+                is TypeFilter -> filter.state.forEach { append(if (it.state) '1' else '0') }
+                is TextFilter -> append(filter.state)
+                else -> {}
+            }
+            append('|')
+        }
+    }
+
+    override fun getFilterList(data: JsonElement?): FilterList = getFilters()
 
     override suspend fun fetchMangaUpdate(
         manga: SManga,
@@ -138,29 +156,24 @@ abstract class Hitomi : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val id = manga.url.galleryId()
+        val gallery = getGallery(manga.url.galleryId())
 
-        val gallery = client.get("$ltnUrl/galleries/$id.js", Fetch.SCRIPT).parseScriptAs<Gallery>()
+        val chapter = SChapter.create().apply {
+            name = "Chapter"
+            url = gallery.galleryurl
+            scanlator = gallery.type
+            date_upload = dateFormat.tryParseZonedDateTime(gallery.date)
+        }
 
         return SMangaUpdate(
-            manga = gallery.toSManga(),
-            chapters = listOf(
-                SChapter.create().apply {
-                    name = "Chapter"
-                    url = gallery.galleryurl
-                    scanlator = gallery.type
-                    date_upload = dateFormat.tryParseDateTime(gallery.date.substringBeforeLast("-"), ZoneOffset.UTC)
-                },
-            ),
+            manga = if (fetchDetails) gallery.toSManga() else manga,
+            chapters = listOf(chapter),
         )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        refreshScript()
-
-        val id = chapter.url.galleryId()
-
-        val gallery = client.get("$ltnUrl/galleries/$id.js", Fetch.SCRIPT).parseScriptAs<Gallery>()
+        val gallery = getGallery(chapter.url.galleryId())
+        val id = gallery.galleryurl.galleryId()
 
         return gallery.files.mapIndexed { idx, img ->
             // actual logic in imageUrlInterceptor
@@ -173,56 +186,48 @@ abstract class Hitomi : KeiSource() {
 
             Page(
                 idx,
-                "$baseUrl/reader/$id.html",
-                imageUrl,
+                url = "$baseUrl/reader/$id.html",
+                imageUrl = imageUrl,
             )
         }
     }
 
-    private fun String.galleryId() = substringAfterLast("-").substringBefore(".")
-
-    override fun getImageRequest(page: Page): Request {
-        val imageHeaders = headersBuilder()
-            .set("Accept", "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-            .set("Referer", page.url)
-            .build()
-
-        return Request.Builder()
-            .url(page.imageUrl!!)
-            .headers(imageHeaders)
-            .build()
-    }
-
-    override fun getFilterList(data: JsonElement?) = getFilters()
+    override fun getImageRequest(page: Page): Request = Request.Builder()
+        .url(page.imageUrl!!)
+        .headers(headers)
+        .fetch(Fetch.IMAGE.from(page.url))
+        .build()
 
     // core logic
 
     private suspend fun getGalleriesIndexVersion(): String = versionMutex.withLock {
-        galleriesIndexVersion ?: client.get("$ltnUrl/galleriesindex/version?_=${Clock.System.now().toEpochMilliseconds()}", Fetch.SCRIPT)
-            .use { it.body.string() }
-            .also { galleriesIndexVersion = it }
-    }
-
-    private fun Int.nextPageRange(): LongRange {
-        val byteOffset = ((this - 1) * 25) * 4L
-        return byteOffset.until(byteOffset + 100)
+        val now = Clock.System.now().toEpochMilliseconds()
+        indexVersion?.takeIf { indexVersionRetrieval + 60_000 > now }
+            ?: client.get("$ltnUrl/galleriesindex/version?_=$now", Fetch.XHR)
+                .use { it.body.string() }
+                .also {
+                    indexVersion = it
+                    indexVersionRetrieval = now
+                }
     }
 
     private suspend fun getRangedResponse(url: String, range: LongRange?): ByteArray {
-        val headers = if (range == null) {
-            headers
-        } else {
+        val rangeHeaders = range?.let {
             headersBuilder()
-                .set("Range", "bytes=${range.first}-${range.last}")
+                .set("Range", "bytes=${it.first}-${it.last}")
                 .build()
         }
-
-        val cacheControl = if (range != null) CacheControl.FORCE_NETWORK else CacheControl.Builder().build()
 
         val tries = 5
         repeat(tries) { attempt ->
             try {
-                return client.get(url, headers, Fetch.NONE, cacheControl).use { it.body.bytes() }
+                val response = if (rangeHeaders == null) {
+                    client.get(url, Fetch.XHR)
+                } else {
+                    client.get(url, rangeHeaders, Fetch.XHR, CacheControl.FORCE_NETWORK)
+                }
+
+                return response.use { it.body.bytes() }
             } catch (e: StreamResetException) {
                 if (e.errorCode == ErrorCode.INTERNAL_ERROR) {
                     if (attempt == tries - 1) throw e // last attempt, rethrow
@@ -237,24 +242,30 @@ abstract class Hitomi : KeiSource() {
         throw Exception("Unreachable code")
     }
 
-    private suspend fun hitomiSearch(
-        query: String,
-        filters: FilterList,
-        language: String = "all",
-    ): List<Int> = coroutineScope {
-        var sortBy: Pair<String?, String> = Pair(null, "index")
+    private class Search(
+        val sort: Pair<String?, String>,
+        val random: Boolean,
+        val positive: List<String>,
+        val negative: List<String>,
+    ) {
+        val isSingleList
+            get() = !random && negative.isEmpty() && (positive.isEmpty() || (positive.size == 1 && sort == DEFAULT_SORT))
+    }
+
+    private fun parseSearch(query: String, filters: FilterList, language: String): Search {
+        var sort = DEFAULT_SORT
         var random = false
 
         val terms = query
             .trim()
             .lowercase()
-            .split(whitespaceRegex)
+            .split(WHITESPACE_REGEX)
             .toMutableList()
 
         filters.forEach {
             when (it) {
                 is SelectFilter -> {
-                    sortBy = Pair(it.getArea(), it.getValue())
+                    sort = Pair(it.getArea(), it.getValue())
                     random = (it.vals[it.state].first == "Random")
                 }
 
@@ -287,167 +298,113 @@ abstract class Hitomi : KeiSource() {
             }
         }
 
-        if (language != "all" && sortBy == Pair(null, "index") && !terms.any { it.contains(":") }) {
+        if (language != "all" && sort == DEFAULT_SORT && !terms.any { it.contains(":") }) {
             terms += "language:$language"
         }
 
-        val positiveTerms = LinkedList<String>()
-        val negativeTerms = LinkedList<String>()
-
-        for (term in terms) {
-            if (term.startsWith("-")) {
-                negativeTerms.push(term.removePrefix("-"))
-            } else if (term.isNotBlank()) {
-                positiveTerms.push(term)
-            }
-        }
-
-        val positiveResults = positiveTerms.map {
-            async {
-                try {
-                    getGalleryIDsForQuery(it, language)
-                } catch (e: IllegalArgumentException) {
-                    if (e.message?.equals("HTTP error 404") == true) {
-                        throw Exception("Unknown query: \"$it\"")
-                    } else {
-                        throw e
-                    }
-                }
-            }
-        }
-
-        val negativeResults = negativeTerms.map {
-            async {
-                try {
-                    getGalleryIDsForQuery(it, language)
-                } catch (e: IllegalArgumentException) {
-                    if (e.message?.equals("HTTP error 404") == true) {
-                        throw Exception("Unknown query: \"$it\"")
-                    } else {
-                        throw e
-                    }
-                }
-            }
-        }
-
-        val results = when {
-            positiveTerms.isEmpty() || sortBy != Pair(null, "index")
-            -> getGalleryIDsFromNozomi(sortBy.first, sortBy.second, language)
-
-            else -> emptySet()
-        }.toMutableSet()
-
-        fun filterPositive(newResults: Set<Int>) {
-            when {
-                results.isEmpty() -> results.addAll(newResults)
-                else -> results.retainAll(newResults)
-            }
-        }
-
-        fun filterNegative(newResults: Set<Int>) {
-            results.removeAll(newResults)
-        }
-
-        // positive results
-        positiveResults.forEach {
-            filterPositive(it.await())
-        }
-
-        // negative results
-        negativeResults.forEach {
-            filterNegative(it.await())
-        }
-
-        if (random) {
-            val filterKey = filters.joinToString {
-                when (it) {
-                    is Filter.Text -> it.state
-                    is Filter.Select<*> -> it.state.toString()
-                    else -> ""
-                }
-            }
-            val seed = (query + language + filterKey).hashCode().toLong()
-            results.toList().shuffled(Random(seed))
-        } else {
-            results.toList()
-        }
+        val (negative, positive) = terms.filter(String::isNotBlank).partition { it.startsWith("-") }
+        return Search(sort, random, positive, negative.map { it.removePrefix("-") })
     }
+
+    private suspend fun Search.galleryIds(seed: String): List<Int> = coroutineScope {
+        val positiveIds = positive.map { async { termIds(it) } }
+        val negativeIds = negative.map { async { termIds(it) } }
+
+        var results: MutableSet<Int>? = if (positive.isEmpty() || sort != DEFAULT_SORT) {
+            nozomiList(sort.first, sort.second, nozomiLang).readAll().toCollection(LinkedHashSet())
+        } else {
+            null
+        }
+
+        for (ids in positiveIds) {
+            val termIds = ids.await()
+            results = results?.apply { retainAll(termIds.toSet()) } ?: termIds.toCollection(LinkedHashSet())
+        }
+        for (ids in negativeIds) {
+            results?.removeAll(ids.await().toSet())
+        }
+
+        val list = results.orEmpty().toList()
+
+        if (random) SeedRandom(seed).shuffle(list) else list
+    }
+
+    private suspend fun termIds(term: String): List<Int> = resolveTerm(term, nozomiLang)?.readAll(term).orEmpty()
+
+    // The gallery ids of a nozomi file, or of an index data block, as a byte range of big-endian ints
+    private class IdList(val url: String, val offset: Long = 0, val length: Long? = null)
+
+    private fun nozomiList(area: String?, tag: String, language: String) = IdList(
+        when (area) {
+            null -> "$ltnUrl/$tag-$language.nozomi"
+            else -> "$ltnUrl/$area/$tag-$language.nozomi"
+        },
+    )
 
     // search.js
-    private suspend fun getGalleryIDsForQuery(
-        query: String,
-        language: String = "all",
-    ): Set<Int> {
-        query.replace("_", " ").let {
-            if (it.indexOf(':') > -1) {
-                val sides = it.split(":")
-                val ns = sides[0]
-                var tag = sides[1]
+    private suspend fun resolveTerm(term: String, language: String): IdList? {
+        val query = term.replace("_", " ")
+        if (query.indexOf(':') > -1) {
+            val sides = query.split(":")
+            val ns = sides[0]
+            var tag = sides[1]
 
-                var area: String? = ns
-                var lang = language
-                when (ns) {
-                    "female", "male" -> {
-                        area = "tag"
-                        tag = it
-                    }
-
-                    "language" -> {
-                        area = null
-                        lang = tag
-                        tag = "index"
-                    }
+            var area: String? = ns
+            var lang = language
+            when (ns) {
+                "female", "male" -> {
+                    area = "tag"
+                    tag = query
                 }
 
-                return getGalleryIDsFromNozomi(area, tag, lang)
+                "language" -> {
+                    area = null
+                    lang = tag
+                    tag = "index"
+                }
             }
 
-            val key = hashTerm(it)
-            val node = getGalleryNodeAtAddress(0)
-            val data = bSearch(key, node) ?: return emptySet()
+            return nozomiList(area, tag, lang)
+        }
 
-            return getGalleryIDsFromData(data)
+        val version = getGalleriesIndexVersion()
+        val (offset, length) = bSearch(hashTerm(query), getGalleryNodeAtAddress(0, version), version) ?: return null
+        // A data block starts with the number of ids that follow
+        return IdList("$ltnUrl/galleriesindex/galleries.$version.data", offset + 4, length - 4L)
+    }
+
+    private suspend fun IdList.readAll(term: String? = null): List<Int> = unknownQueryOn404(term) {
+        parseIds(getRangedResponse(url, length?.let { offset.until(offset + it) }))
+    }
+
+    private suspend fun IdList.readPage(page: Int, term: String? = null): List<Int> {
+        val start = offset + (page - 1) * PAGE_SIZE * 4L
+        val end = min(start + PAGE_SIZE * 4L, length?.let { offset + it } ?: Long.MAX_VALUE)
+        if (start >= end) return emptyList()
+
+        return try {
+            unknownQueryOn404(term) { parseIds(getRangedResponse(url, start.until(end))) }
+        } catch (e: HttpException) {
+            // Past the end of a nozomi file, whose length isn't known up front
+            if (e.code == 416) emptyList() else throw e
         }
     }
 
-    private suspend fun getGalleryIDsFromData(data: Pair<Long, Int>): Set<Int> {
-        val version = getGalleriesIndexVersion()
-        val url = "$ltnUrl/galleriesindex/galleries.$version.data"
-        val (offset, length) = data
-        require(length in 1..100000000) {
-            "Length $length is too long"
-        }
+    private inline fun <T> unknownQueryOn404(term: String?, block: () -> T): T = try {
+        block()
+    } catch (e: HttpException) {
+        if (e.code == 404 && term != null) throw Exception("Unknown query: \"$term\"") else throw e
+    }
 
-        val inbuf = getRangedResponse(url, offset.until(offset + length))
-
-        val buffer = ByteBuffer
-            .wrap(inbuf)
-            .order(ByteOrder.BIG_ENDIAN)
-
-        val numberOfGalleryIDs = buffer.int
-
-        val expectedLength = numberOfGalleryIDs * 4 + 4
-
-        require(numberOfGalleryIDs in 1..10000000) {
-            "number_of_galleryids $numberOfGalleryIDs is too long"
-        }
-        require(inbuf.size == expectedLength) {
-            "inbuf.byteLength ${inbuf.size} != expected_length $expectedLength"
-        }
-
-        // we know total number so avoid internal resize overhead
-        val galleryIDs = LinkedHashSet<Int>(numberOfGalleryIDs, 1.0f)
-
-        repeat(numberOfGalleryIDs) {
-            galleryIDs.add(buffer.int)
-        }
-
-        return galleryIDs
+    private fun parseIds(bytes: ByteArray): List<Int> {
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        return List(buffer.remaining() / Int.SIZE_BYTES) { buffer.int }
     }
 
     private tailrec suspend fun bSearch(
         key: UByteArray,
         node: Node,
+        version: String,
     ): Pair<Long, Int>? {
         fun compareArrayBuffers(
             dv1: UByteArray,
@@ -502,37 +459,8 @@ abstract class Hitomi : KeiSource() {
             return null
         }
 
-        val nextNode = getGalleryNodeAtAddress(node.subNodeAddresses[where])
-        return bSearch(key, nextNode)
-    }
-
-    private suspend fun getGalleryIDsFromNozomi(
-        area: String?,
-        tag: String,
-        language: String,
-        range: LongRange? = null,
-    ): Set<Int> {
-        val nozomiAddress = when (area) {
-            null -> "$ltnUrl/$tag-$language.nozomi"
-            else -> "$ltnUrl/$area/$tag-$language.nozomi"
-        }
-
-        val bytes = getRangedResponse(nozomiAddress, range)
-
-        val arrayBuffer = ByteBuffer
-            .wrap(bytes)
-            .order(ByteOrder.BIG_ENDIAN)
-
-        val size = arrayBuffer.remaining() / Int.SIZE_BYTES
-
-        // we know total number so avoid internal resize overhead
-        val nozomi = LinkedHashSet<Int>(size, 1.0f)
-
-        while (arrayBuffer.hasRemaining()) {
-            nozomi.add(arrayBuffer.int)
-        }
-
-        return nozomi
+        val nextNode = getGalleryNodeAtAddress(node.subNodeAddresses[where], version)
+        return bSearch(key, nextNode, version)
     }
 
     private fun decodeNode(data: ByteArray): Node {
@@ -577,8 +505,7 @@ abstract class Hitomi : KeiSource() {
         return Node(keys, datas, subNodeAddresses)
     }
 
-    private suspend fun getGalleryNodeAtAddress(address: Long): Node {
-        val version = getGalleriesIndexVersion()
+    private suspend fun getGalleryNodeAtAddress(address: Long, version: String): Node {
         val url = "$ltnUrl/galleriesindex/galleries.$version.index"
 
         val nodedata = getRangedResponse(url, address.until(address + 464))
@@ -590,15 +517,15 @@ abstract class Hitomi : KeiSource() {
 
     // gallery & manga logic
 
-    private suspend fun Collection<Int>.toMangaList() = coroutineScope {
+    private suspend fun getGallery(id: String): Gallery = client.get("$ltnUrl/galleries/$id.js", Fetch.SCRIPT).parseScriptAs()
+
+    private suspend fun Collection<Int>.toMangaList(include: (Gallery) -> Boolean = { true }) = coroutineScope {
         map { id ->
             async {
                 try {
-                    client.get("$ltnUrl/galleries/$id.js", Fetch.SCRIPT)
-                        .parseScriptAs<Gallery>()
-                        .toSManga()
-                } catch (e: IllegalArgumentException) {
-                    if (e.message?.equals("HTTP error 404") == true) {
+                    getGallery(id.toString()).takeIf(include)?.toSManga()
+                } catch (e: HttpException) {
+                    if (e.code == 404) {
                         return@async null
                     } else {
                         throw e
@@ -606,40 +533,6 @@ abstract class Hitomi : KeiSource() {
                 }
             }
         }.awaitAll().filterNotNull()
-    }
-
-    private fun Gallery.toSManga(): SManga = SManga.create().apply {
-        title = this@toSManga.title
-        url = galleryurl
-        author = groups?.joinToString { it.formatted } ?: artists?.joinToString { it.formatted }
-        artist = artists?.joinToString { it.formatted }
-        genre = tags?.joinToString { it.formatted }
-        thumbnail_url = files.first().let {
-            HttpUrl.Builder().apply {
-                scheme("https")
-                host(IMAGE_LOOPBACK_HOST)
-                addQueryParameter(IMAGE_THUMBNAIL, "true")
-                addQueryParameter(IMAGE_GIF, it.isGif.toString())
-                fragment(it.hash)
-            }.toString()
-        }
-        description = buildString {
-            japaneseTitle?.let {
-                append("Japanese title: ", it, "\n")
-            }
-            parodys?.joinToString { it.formatted }?.let {
-                append("Series: ", it, "\n")
-            }
-            characters?.joinToString { it.formatted }?.let {
-                append("Characters: ", it, "\n")
-            }
-            append("Type: ", type, "\n")
-            append("Pages: ", files.size, "\n")
-            language?.let { append("Language: ", language) }
-        }
-        status = SManga.COMPLETED
-        update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
-        initialized = true
     }
 
     private inline fun <reified T> Response.parseScriptAs(): T = parseAs<T> { it.substringAfter("var galleryinfo = ") }
@@ -654,50 +547,49 @@ abstract class Hitomi : KeiSource() {
     // image & page logic
 
     // ------------------ gg.js ------------------
-    private suspend fun refreshScript() = scriptMutex.withLock {
+    private suspend fun getScriptData(): ScriptData {
         val now = Clock.System.now().toEpochMilliseconds()
-        if (scriptData != null && scriptLastRetrieval != null && (scriptLastRetrieval!! + 60000) >= now) {
-            return@withLock
+        scriptData?.takeIf { scriptLastRetrieval + 60_000 >= now }?.let { return it }
+
+        return scriptMutex.withLock {
+            val currentNow = Clock.System.now().toEpochMilliseconds()
+            scriptData?.takeIf { scriptLastRetrieval + 60_000 >= currentNow }?.let { return@withLock it }
+
+            val ggScript = client.get("$ltnUrl/gg.js?_=$currentNow", Fetch.SCRIPT).use { it.body.string() }
+
+            val subdomainOffsetDefault = SUBDOMAIN_DEFAULT_REGEX.find(ggScript)!!.groupValues[1].toInt()
+            val o = SUBDOMAIN_BREAK_REGEX.find(ggScript)!!.groupValues[1].toInt()
+
+            val subdomainOffsetMap = linkedMapOf<Int, Int>()
+            SUBDOMAIN_CASE_REGEX.findAll(ggScript).forEach {
+                val case = it.groupValues[1].toInt()
+                subdomainOffsetMap[case] = o
+            }
+
+            val commonImageId = COMMON_ID_REGEX.find(ggScript)!!.groupValues[1]
+
+            ScriptData(
+                subdomainOffsetDefault = subdomainOffsetDefault,
+                subdomainOffsetMap = subdomainOffsetMap,
+                commonImageId = commonImageId,
+            ).also {
+                scriptData = it
+                scriptLastRetrieval = currentNow
+            }
         }
-
-        val ggScript = client.get("$ltnUrl/gg.js?_=$now", Fetch.SCRIPT).use { it.body.string() }
-
-        val subdomainOffsetDefault = ggScriptOffsetRegex.find(ggScript)!!.groupValues[1].toInt()
-        val o = ggScriptBreakRegex.find(ggScript)!!.groupValues[1].toInt()
-
-        val subdomainOffsetMap = linkedMapOf<Int, Int>()
-        ggScriptCaseRegex.findAll(ggScript).forEach {
-            val case = it.groupValues[1].toInt()
-            subdomainOffsetMap[case] = o
-        }
-
-        val commonImageId = ggScriptCommonIdRegex.find(ggScript)!!.groupValues[1]
-
-        scriptData = ScriptData(
-            subdomainOffsetDefault = subdomainOffsetDefault,
-            subdomainOffsetMap = subdomainOffsetMap,
-            commonImageId = commonImageId,
-        )
-        scriptLastRetrieval = now
     }
 
     // m <-- gg.js
-    private fun cachedSubdomainOffset(imageId: Int): Int {
-        val data = scriptData ?: return 0
-        return data.subdomainOffsetMap[imageId] ?: data.subdomainOffsetDefault
-    }
-
-    // b <-- gg.js
-    private fun cachedCommonImageId(): String = scriptData?.commonImageId.orEmpty()
+    private fun ScriptData.subdomainOffset(imageId: Int): Int = subdomainOffsetMap[imageId] ?: subdomainOffsetDefault
 
     // s <-- gg.js
     private fun imageIdFromHash(hash: String): Int {
-        val match = imageIdFromHashRegex.find(hash)
+        val match = IMAGE_ID_REGEX.find(hash)
         return match!!.groupValues.let { it[2] + it[1] }.toInt(16)
     }
 
     // real_full_path_from_hash <-- common.js
-    private fun thumbPathFromHash(hash: String): String = hash.replace(thumbPathRegex, "$2/$1")
+    private fun thumbPathFromHash(hash: String): String = hash.replace(THUMB_PATH_REGEX, "$2/$1")
 
     private fun imageUrlInterceptor(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -707,23 +599,21 @@ abstract class Hitomi : KeiSource() {
 
         val hash = request.url.fragment!!
         val isThumbnail = request.url.queryParameter(IMAGE_THUMBNAIL) == "true"
-        val isGif = request.url.queryParameter(IMAGE_GIF) == "true"
+        // Animated avif plays with Mihon's new decoder
+        val useWebp = !hasNewDecoder && request.url.queryParameter(IMAGE_GIF) == "true"
 
-        val type = if (isGif) {
-            "webp"
-        } else {
-            "avif"
-        }
+        val type = if (useWebp) "webp" else "avif"
+        val data = runBlocking { getScriptData() }
         val imageId = imageIdFromHash(hash)
-        val subDomainOffset = cachedSubdomainOffset(imageId)
+        val subDomainOffset = data.subdomainOffset(imageId)
 
         val imageUrl = if (isThumbnail) {
             val subDomain = "${'a' + subDomainOffset}tn"
 
             "https://$subDomain.$cdnDomain/${type}bigtn/${thumbPathFromHash(hash)}/$hash.$type"
         } else {
-            val commonId = cachedCommonImageId()
-            val subDomain = if (isGif) {
+            val commonId = data.commonImageId
+            val subDomain = if (useWebp) {
                 "w${subDomainOffset + 1}"
             } else {
                 "a${subDomainOffset + 1}"
@@ -739,6 +629,9 @@ abstract class Hitomi : KeiSource() {
         return chain.proceed(newRequest)
     }
 
+    // Mihon v0.21.0+
+    private val hasNewDecoder by lazy { runCatching { Class.forName("ca.mpreg.imagedecoder.ImageDecoder") }.isSuccess }
+
     // data structures
 
     private class Node(
@@ -752,18 +645,25 @@ abstract class Hitomi : KeiSource() {
         val subdomainOffsetMap: Map<Int, Int>,
         val commonImageId: String,
     )
+
+    private fun String.galleryId() = substringAfterLast("-").substringBefore(".")
 }
 
 // constants & regexes
+
+private const val PAGE_SIZE = 25
+private val DEFAULT_SORT: Pair<String?, String> = Pair(null, "index")
+
+private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss[.SSS][.SS][.S]X", Locale.ENGLISH)
 
 const val IMAGE_LOOPBACK_HOST = "127.0.0.1"
 const val IMAGE_THUMBNAIL = "is_thumbnail"
 const val IMAGE_GIF = "is_gif"
 
-private val whitespaceRegex = Regex("""\s+""")
-private val ggScriptOffsetRegex = Regex("var o = (\\d)")
-private val ggScriptBreakRegex = Regex("o = (\\d); break;")
-private val ggScriptCaseRegex = Regex("case (\\d+):")
-private val ggScriptCommonIdRegex = Regex("b: '(.+)'")
-private val imageIdFromHashRegex = Regex("(..)(.)$")
-private val thumbPathRegex = Regex("""^.*(..)(.)$""")
+private val WHITESPACE_REGEX = Regex("""\s+""")
+private val SUBDOMAIN_DEFAULT_REGEX = Regex("var o = (\\d)")
+private val SUBDOMAIN_BREAK_REGEX = Regex("o = (\\d); break;")
+private val SUBDOMAIN_CASE_REGEX = Regex("case (\\d+):")
+private val COMMON_ID_REGEX = Regex("b: '(.+)'")
+private val IMAGE_ID_REGEX = Regex("(..)(.)$")
+private val THUMB_PATH_REGEX = Regex("""^.*(..)(.)$""")
