@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.extension.all.ehentai
 
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.model.UpdateStrategy
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.UpdateStrategy
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDateTime
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -34,7 +34,7 @@ object Parser {
             SManga.create().apply {
                 title = galleryTitle
                 url = ExGalleryMetadata.normalizeUrl(link.attr("href"))
-                thumbnail_url = element.parent()?.selectFirst(".glthumb img")?.let { img ->
+                thumbnailUrl = element.parent()?.selectFirst(".glthumb img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }.ifEmpty { null }
                 }
             }
@@ -123,7 +123,7 @@ object Parser {
 
         return SManga.create().apply {
             metadata.copyTo(this)
-            update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
     }
 

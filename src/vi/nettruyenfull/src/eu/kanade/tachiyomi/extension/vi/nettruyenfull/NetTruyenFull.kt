@@ -1,11 +1,11 @@
 package eu.kanade.tachiyomi.extension.vi.nettruyenfull
 
 import eu.kanade.tachiyomi.multisrc.wpcomics.WPComics
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -27,7 +27,7 @@ abstract class NetTruyenFull : WPComics() {
             name = it.text()
             setUrlWithoutDomain(it.attr("abs:href"))
         }
-        date_upload = element.select("div.col-xs-7, div.col-xs-4").text().toDate()
+        dateUpload = element.select("div.col-xs-7, div.col-xs-4").text().toDate()
     }
 
     override suspend fun mangaUpdateParse(response: Response, manga: SManga, chapters: List<SChapter>): SMangaUpdate {

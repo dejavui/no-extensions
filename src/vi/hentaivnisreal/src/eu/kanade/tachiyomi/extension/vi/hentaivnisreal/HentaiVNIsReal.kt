@@ -2,16 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.hentaivnisreal
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -35,7 +35,7 @@ abstract class HentaiVNIsReal : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/danh-sach".toHttpUrl().newBuilder().apply {
             if (page > 1) addQueryParameter("page", page.toString())
             addQueryParameter("sort", "most-viewed")
@@ -45,7 +45,7 @@ abstract class HentaiVNIsReal : KeiSource() {
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/danh-sach".toHttpUrl().newBuilder().apply {
             if (page > 1) addQueryParameter("page", page.toString())
         }.build()
@@ -97,7 +97,7 @@ abstract class HentaiVNIsReal : KeiSource() {
         val manga = SManga.create().apply {
             this.url = "/truyen/$slug"
         }
-        return fetchMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
             .manga()
             .apply { initialized = true }
     }
@@ -109,7 +109,7 @@ abstract class HentaiVNIsReal : KeiSource() {
                 val titleAnchor = element.selectFirst("div.box-description p a")!!
                 title = titleAnchor.text()
                 setUrlWithoutDomain(titleAnchor.absUrl("href"))
-                thumbnail_url = element.selectFirst("div.box-cover img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("div.box-cover img")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst("ul.pagination li a:contains(Next)") != null
@@ -118,7 +118,7 @@ abstract class HentaiVNIsReal : KeiSource() {
 
     // ============================== Details ===============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -137,7 +137,7 @@ abstract class HentaiVNIsReal : KeiSource() {
         author = info.select("span.info:contains(Tác giả:) + span").text()
         genre = info.select("span.info:contains(Thể Loại:) ~ span a.tag").joinToString { it.text() }
         status = parseStatus(info.select("span.info:contains(Tình Trạng:) + span").text())
-        thumbnail_url = document.selectFirst("div.page-ava img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst("div.page-ava img")?.absUrl("src")
 
         val altTitle = info.select("span.info:contains(Tên Khác:) + span").text()
         val synopsis = info.select("p:has(span.info:contains(Nội dung:)) ~ p")
@@ -154,11 +154,11 @@ abstract class HentaiVNIsReal : KeiSource() {
         }.ifEmpty { null }
     }
 
-    private fun parseStatus(status: String?): Int = when {
-        status == null -> SManga.UNKNOWN
-        status.contains("Đang tiến hành", ignoreCase = true) -> SManga.ONGOING
-        status.contains("Hoàn thành", ignoreCase = true) -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when {
+        status == null -> SManga.Status.UNKNOWN
+        status.contains("Đang tiến hành", ignoreCase = true) -> SManga.Status.ONGOING
+        status.contains("Hoàn thành", ignoreCase = true) -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     // ============================= Chapters ===============================
@@ -169,7 +169,7 @@ abstract class HentaiVNIsReal : KeiSource() {
         SChapter.create().apply {
             name = anchor.selectFirst("h2.chuong_t")?.text()?.takeIf { it.isNotBlank() } ?: anchor.text()
             setUrlWithoutDomain(href)
-            date_upload = dateFormat.tryParseDate(element.select("td").last()?.text())
+            dateUpload = dateFormat.tryParseDate(element.select("td").last()?.text())
         }
     }
 

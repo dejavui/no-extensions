@@ -2,16 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.truyenggvn
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -43,7 +43,7 @@ abstract class TruyenGGVN : KeiSource() {
                 val link = element.selectFirst("h3 a")!!
                 setUrlWithoutDomain(link.absUrl("href"))
                 title = link.text()
-                thumbnail_url = element.selectFirst("img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
             }
         }
 
@@ -52,22 +52,22 @@ abstract class TruyenGGVN : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    private fun parseStatus(status: String?): Int {
+    private fun parseStatus(status: String?): SManga.Status {
         val ongoingWords = listOf("Đang Cập Nhật", "Đang Tiến Hành", "Còn tiếp", "Đang ra")
         val completedWords = listOf("Hoàn Thành", "Đã Hoàn Thành", "Hoàn")
         val hiatusWords = listOf("Tạm ngưng", "Tạm hoãn", "Bị drop")
         return when {
-            status == null -> SManga.UNKNOWN
-            ongoingWords.any { status.contains(it, ignoreCase = true) } -> SManga.ONGOING
-            completedWords.any { status.contains(it, ignoreCase = true) } -> SManga.COMPLETED
-            hiatusWords.any { status.contains(it, ignoreCase = true) } -> SManga.ON_HIATUS
-            else -> SManga.UNKNOWN
+            status == null -> SManga.Status.UNKNOWN
+            ongoingWords.any { status.contains(it, ignoreCase = true) } -> SManga.Status.ONGOING
+            completedWords.any { status.contains(it, ignoreCase = true) } -> SManga.Status.COMPLETED
+            hiatusWords.any { status.contains(it, ignoreCase = true) } -> SManga.Status.ON_HIATUS
+            else -> SManga.Status.UNKNOWN
         }
     }
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val url = "$baseUrl/truyen-yeu-thich" + if (page > 1) "/trang-$page.html" else ""
 
         return mangaFromElement(client.get(url, Fetch.DOCUMENT).asJsoup())
@@ -75,7 +75,7 @@ abstract class TruyenGGVN : KeiSource() {
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val url = "$baseUrl/truyen-moi-cap-nhat" + if (page > 1) "/trang-$page.html" else ""
 
         return mangaFromElement(client.get(url, Fetch.DOCUMENT).asJsoup())
@@ -135,7 +135,7 @@ abstract class TruyenGGVN : KeiSource() {
 
     // =============================== Details ==============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -153,7 +153,7 @@ abstract class TruyenGGVN : KeiSource() {
         genre = document.select(".book-genres ul li a").joinToString { it.text() }
         status = parseStatus(document.select("span:contains(Tình trạng) + span").text())
         description = document.selectFirst(".detail-content")?.wholeText()?.trim()
-        thumbnail_url = document.selectFirst(".image img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".image img")?.absUrl("src")
     }
 
     // ============================== Chapters ==============================
@@ -163,7 +163,7 @@ abstract class TruyenGGVN : KeiSource() {
             val link = element.selectFirst("a")!!
             setUrlWithoutDomain(link.absUrl("href"))
             name = link.text()
-            date_upload = dateFormat.tryParseDate(element.selectFirst(".time-chap")?.text(), dateZone)
+            dateUpload = dateFormat.tryParseDate(element.selectFirst(".time-chap")?.text(), dateZone)
         }
     }
 

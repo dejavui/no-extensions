@@ -3,16 +3,16 @@ package eu.kanade.tachiyomi.extension.all.hitomi
 import android.util.Log
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.SeedRandom
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.jsonInstance
@@ -106,12 +106,12 @@ abstract class Hitomi : KeiSource() {
         cache(Cache(File(applicationContext.cacheDir, "hitomi_cache"), 50L * 1024 * 1024))
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val ids = nozomiList("popular", "year", nozomiLang).readPage(page)
         return MangasPage(ids.toMangaList(), ids.size == PAGE_SIZE)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val ids = nozomiList(null, "index", nozomiLang).readPage(page)
         return MangasPage(ids.toMangaList(), ids.size == PAGE_SIZE)
     }
@@ -150,7 +150,7 @@ abstract class Hitomi : KeiSource() {
 
     override fun getFilterList(data: JsonElement?): FilterList = getFilters()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -162,7 +162,7 @@ abstract class Hitomi : KeiSource() {
             name = "Chapter"
             url = gallery.galleryurl
             scanlator = gallery.type
-            date_upload = dateFormat.tryParseZonedDateTime(gallery.date)
+            dateUpload = dateFormat.tryParseZonedDateTime(gallery.date)
         }
 
         return SMangaUpdate(

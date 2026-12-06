@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.extension.vi.mimi
 
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.tryParseDateTime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -35,7 +35,7 @@ class MangaDto(
 ) {
     fun toSManga() = SManga.create().apply {
         title = this@MangaDto.title
-        thumbnail_url = coverUrl
+        thumbnailUrl = coverUrl
         url = "$id"
         description = buildString {
             appendIfNotEmpty("Tên khác", differentNames)
@@ -47,12 +47,12 @@ class MangaDto(
         }
         author = authors.joinToString { it.name }
         genre = genres.joinToString { it.name }
-        status = SManga.UNKNOWN
+        status = SManga.Status.UNKNOWN
         initialized = true
     }
     fun toSMangaBasic() = SManga.create().apply {
         title = this@MangaDto.title
-        thumbnail_url = coverUrl
+        thumbnailUrl = coverUrl
         url = "$id"
     }
 }
@@ -86,8 +86,10 @@ class ChapterDto(
     fun toSChapter(mangaId: String): SChapter = SChapter.create().apply {
         url = "$mangaId/$id"
         name = title?.takeIf { it.isNotBlank() } ?: "Chapter $order"
-        chapter_number = order.toFloat()
-        date_upload = dateFormat.tryParseDateTime(createdAt, vnZone)
+        chapterNumber = order.toFloat()
+        dateUpload = dateFormat.tryParseDateTime(createdAt, vnZone)
+        chapterNumber = order.toFloat()
+        dateUpload = dateFormat.tryParseDateTime(createdAt, vnZone)
     }
 }
 

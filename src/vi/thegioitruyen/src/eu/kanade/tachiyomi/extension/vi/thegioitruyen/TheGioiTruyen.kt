@@ -1,16 +1,16 @@
 package eu.kanade.tachiyomi.extension.vi.thegioitruyen
 
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -31,13 +31,13 @@ abstract class TheGioiTruyen : KeiSource() {
         rateLimit(3)
     }
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val pagePart = if (page > 1) "page/$page/" else ""
         val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT)
         return parseMangaList(response.asJsoup())
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val pagePart = if (page > 1) "page/$page/" else ""
         val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT)
         return parseMangaList(response.asJsoup())
@@ -63,7 +63,7 @@ abstract class TheGioiTruyen : KeiSource() {
             return parseMangaList(response.asJsoup())
         }
 
-        return getPopularManga(page)
+        return getPopularMangaList(page)
     }
 
     private fun parseMangaList(document: Document): MangasPage {
@@ -72,7 +72,7 @@ abstract class TheGioiTruyen : KeiSource() {
                 val titleAnchor = element.selectFirst("a.tgt-card-title")!!
                 setUrlWithoutDomain(titleAnchor.absUrl("href"))
                 title = titleAnchor.text()
-                thumbnail_url = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src")
             }
         }
         val hasNextPage = document.selectFirst(".next.page-numbers") != null
@@ -110,7 +110,7 @@ abstract class TheGioiTruyen : KeiSource() {
         )
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -120,38 +120,57 @@ abstract class TheGioiTruyen : KeiSource() {
         val document = response.asJsoup()
 
         return SMangaUpdate(
-            manga = parseMangaDetails(document),
+            manga = parseMangaDetails(document, manga),
             chapters = parseChapterList(document),
         )
     }
 
-    private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
+    private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
+        url = manga.url
+        memo = manga.memo
         val altName = document.selectFirst(".tgt-info-origin")?.text()
 
-        title = document.selectFirst("h1.tgt-info-title")?.text()!!
+        title = document.selectFirst("h1.tgt-info-title")?.text()
+            ?: document.selectFirst("p.tgt-sidebar-title")!!.text()
+        thumbnailUrl = document.selectFirst(".tgt-info-thumb img")?.attr("abs:src")
         description = buildString {
             if (altName != null) append("Tên khác: $altName \n\n")
             append(document.selectFirst(".tgt-desc")?.wholeText()?.trim())
-        }
-
+        }.trim()
         genre = document.select("a.tgt-genre-tag").joinToString { it.text() }
         author = document.selectFirst("th:contains(Tác giả) + td")?.text()
         status = parseStatus(document.selectFirst("th:contains(Tình trạng) + td")?.text())
     }
 
     private fun parseStatus(status: String?) = when {
-        status == null -> SManga.UNKNOWN
-        listOf("Đang phát hành", "Đang Tiến Hành", "Đang Cập Nhật").any { status.contains(it, ignoreCase = true) } -> SManga.ONGOING
-        listOf("Hoàn Thành", "Đã Hoàn Thành", "Đã hoàn tất").any { status.contains(it, ignoreCase = true) } -> SManga.COMPLETED
-        listOf("Tạm Ngưng", "Tạm Hoãn").any { status.contains(it, ignoreCase = true) } -> SManga.ON_HIATUS
-        else -> SManga.UNKNOWN
+        status == null -> SManga.Status.UNKNOWN
+        listOf("Đang phát hành", "Đang Tiến Hành", "Đang Cập Nhật").any { status.contains(it, ignoreCase = true) } -> SManga.Status.ONGOING
+        listOf("Hoàn Thành", "Đã Hoàn Thành", "Đã hoàn tất").any { status.contains(it, ignoreCase = true) } -> SManga.Status.COMPLETED
+        listOf("Tạm Ngưng", "Tạm Hoãn").any { status.contains(it, ignoreCase = true) } -> SManga.Status.ON_HIATUS
+        else -> SManga.Status.UNKNOWN
+    }
+
+    // =============================== Related ==============================
+
+    override val supportsRelatedMangas get() = true
+
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
+        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        return document.select(".tgt-similar-grid .tgt-card").mapNotNull { element ->
+            val link = element.selectFirst("a.tgt-card-title") ?: return@mapNotNull null
+            SManga.create().apply {
+                setUrlWithoutDomain(link.absUrl("href"))
+                title = link.text()
+                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src")
+            }
+        }
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select("div#chapter-list a.tgt-chapter-item").map { element ->
         SChapter.create().apply {
             setUrlWithoutDomain(element.absUrl("href"))
             name = element.selectFirst(".tgt-chap-name")!!.text()
-            date_upload = element.selectFirst(".tgt-chap-date")?.text()?.let { parseDate(it) } ?: 0L
+            dateUpload = element.selectFirst(".tgt-chap-date")?.text()?.let { parseDate(it) } ?: 0L
         }
     }
 

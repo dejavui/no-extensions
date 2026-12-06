@@ -6,16 +6,16 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
@@ -44,14 +44,14 @@ abstract class Cuutruyencc : KeiSource() {
         .addInterceptor(::drmInterceptor)
         .rateLimit(3)
 
-    override suspend fun getPopularManga(page: Int): MangasPage {
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
         val response = client.get("$baseUrl/api/best-mangas", Fetch.XHR)
         val dto = response.parseAs<PopularResponseDto>()
         val mangas = dto.mangas.week.map { it.toSManga(baseUrl) }
         return MangasPage(mangas, false)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage {
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
         val response = client.get("$baseUrl/newest?page=$page", Fetch.DOCUMENT)
         return parseMangaPage(response, page)
     }
@@ -87,7 +87,7 @@ abstract class Cuutruyencc : KeiSource() {
                 val anchor = it.selectFirst("a[href*=/mangas/]")!!
                 title = titleEl.text()
                 this.url = anchor.attr("abs:href").toHttpUrl().encodedPath
-                thumbnail_url = it.selectFirst("img.manga-cover")
+                thumbnailUrl = it.selectFirst("img.manga-cover")
                     ?.attr("abs:src")
             }
         }
@@ -95,7 +95,7 @@ abstract class Cuutruyencc : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -126,7 +126,7 @@ abstract class Cuutruyencc : KeiSource() {
             }
             .build()
         genre = document.select("a[href*=/tag/]").joinToString { it.text() }
-        thumbnail_url = document.selectFirst("img.manga-cover")?.absUrl("src")
+        thumbnailUrl = document.selectFirst("img.manga-cover")?.absUrl("src")
         initialized = true
     }
 
@@ -140,7 +140,7 @@ abstract class Cuutruyencc : KeiSource() {
                         anchor.selectFirst("span.text-gray-800")
                             ?.let { s -> " - ${s.text()}" } ?: ""
                         )
-                date_upload = it.select("div.text-gray-500").text()
+                dateUpload = it.select("div.text-gray-500").text()
                     .let(::parseRelativeDate)
             }
         }
@@ -165,7 +165,7 @@ abstract class Cuutruyencc : KeiSource() {
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         val manga = SManga.create().apply { this.url = url.encodedPath }
-        return fetchMangaUpdate(
+        return getMangaUpdate(
             manga,
             emptyList(),
             fetchDetails = true,
@@ -279,7 +279,7 @@ abstract class Cuutruyencc : KeiSource() {
     private fun MangaDto.toSManga(baseUrl: String): SManga = SManga.create().apply {
         title = name
         this.url = if (id.startsWith("/")) id else "/mangas/$id"
-        thumbnail_url = if (cover.startsWith("http")) cover else "$baseUrl$cover"
+        thumbnailUrl = if (cover.startsWith("http")) cover else "$baseUrl$cover"
     }
 
     companion object {

@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.extension.vi.cuutruyen
 
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.tryParseZonedDateTime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -91,14 +91,14 @@ class MangaDto(
             append(this@MangaDto.description ?: "")
         }
 
-        thumbnail_url = (if (useMobileCover) coverMobileUrl ?: coverUrl else coverUrl)?.normalizeStorageUrl()
+        thumbnailUrl = (if (useMobileCover) coverMobileUrl ?: coverUrl else coverUrl)?.normalizeStorageUrl()
         tags?.map { it.name }?.let {
             genre = it.joinToString()
             status = when {
-                it.contains("đang tiến hành") -> SManga.ONGOING
-                it.contains("đã hoàn thành") -> SManga.COMPLETED
-                it.contains("tạm ngưng") -> SManga.ON_HIATUS
-                else -> SManga.UNKNOWN
+                it.contains("đang tiến hành") -> SManga.Status.ONGOING
+                it.contains("đã hoàn thành") -> SManga.Status.COMPLETED
+                it.contains("tạm ngưng") -> SManga.Status.ON_HIATUS
+                else -> SManga.Status.UNKNOWN
             }
         }
     }
@@ -125,8 +125,8 @@ class ChapterDto(
                 append(this@ChapterDto.name)
             }
         }
-        date_upload = dateFormat.tryParseZonedDateTime(createdAt)
-        chapter_number = number.toFloatOrNull() ?: -1f
+        dateUpload = dateFormat.tryParseZonedDateTime(createdAt)
+        chapterNumber = number.toFloatOrNull() ?: -1f
     }
 }
 

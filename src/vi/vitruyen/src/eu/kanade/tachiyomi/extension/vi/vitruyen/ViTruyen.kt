@@ -2,16 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.vitruyen
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -42,11 +42,11 @@ abstract class ViTruyen : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 1 }))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 1 }))
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 0 }))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SortFilter().apply { state = 0 }))
 
     // =============================== Search ===============================
 
@@ -88,7 +88,7 @@ abstract class ViTruyen : KeiSource() {
             SManga.create().apply {
                 setUrlWithoutDomain("$baseUrl/" + it.slug)
                 title = it.name
-                thumbnail_url = it.image
+                thumbnailUrl = it.image
             }
         }
 
@@ -102,14 +102,14 @@ abstract class ViTruyen : KeiSource() {
             val manga = SManga.create().apply {
                 this.url = url.encodedPath
             }
-            return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+            return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
         }
         return null
     }
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -123,7 +123,7 @@ abstract class ViTruyen : KeiSource() {
         val hero = document.selectFirst(".v2-detail-hero")!!
         val alternativeName = hero.selectFirst(".mt-4:contains(Tên khác) p")
         title = hero.selectFirst("h1")?.text()!!
-        thumbnail_url = hero.selectFirst("img")?.attr("abs:src")
+        thumbnailUrl = hero.selectFirst("img")?.attr("abs:src")
         description = buildString {
             alternativeName?.text()?.let {
                 append("Tên khác: ", it, "\n\n")
@@ -138,9 +138,9 @@ abstract class ViTruyen : KeiSource() {
         artist = hero.selectFirst(".mt-4:contains(Họa sĩ) a")?.text()
             ?: hero.selectFirst(".mt-4:contains(Họa sĩ)")?.ownText()
         status = when {
-            hero.selectFirst("span:contains(Đang cập nhật)") != null -> SManga.ONGOING
-            hero.selectFirst("span:contains(Hoàn thành)") != null -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            hero.selectFirst("span:contains(Đang cập nhật)") != null -> SManga.Status.ONGOING
+            hero.selectFirst("span:contains(Hoàn thành)") != null -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
     }
 
@@ -163,7 +163,7 @@ abstract class ViTruyen : KeiSource() {
                 name += " 🆓"
             }
 
-            date_upload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone)
+            dateUpload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone)
         }
     }
 

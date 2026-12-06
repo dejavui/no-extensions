@@ -2,16 +2,16 @@ package eu.kanade.tachiyomi.extension.vi.truyenqqcomvn
 
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -42,11 +42,11 @@ abstract class TruyenQQComVN : KeiSource() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularManga(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SoftFilter().apply { state = 2 }))
+    override suspend fun getPopularMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SoftFilter().apply { state = 2 }))
 
     // =============================== Latest ===============================
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SoftFilter().apply { state = 1 }))
+    override suspend fun getLatestMangaList(page: Int): MangasPage = getSearchMangaList(page, "", FilterList(SoftFilter().apply { state = 1 }))
 
     // =============================== Search ===============================
 
@@ -98,7 +98,7 @@ abstract class TruyenQQComVN : KeiSource() {
                 val anchor = element.selectFirst("h3 a")!!
                 setUrlWithoutDomain(anchor.absUrl("href"))
                 title = anchor.text()
-                thumbnail_url = element.selectFirst(".cover img")?.absUrl("src")
+                thumbnailUrl = element.selectFirst(".cover img")?.absUrl("src")
             }
         }
         val hasNextPage = document.select(".pagination .btn-page").any {
@@ -122,7 +122,7 @@ abstract class TruyenQQComVN : KeiSource() {
 
     // =========================== Manga Details ============================
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -142,15 +142,15 @@ abstract class TruyenQQComVN : KeiSource() {
         genre = info.select(".line:has(.fa-folder) .result a").joinToString { it.text() }
         description = document.selectFirst("div[itemprop=description]")?.wholeText()?.trim()
 
-        thumbnail_url = document.selectFirst(".poster img")?.absUrl("src")
+        thumbnailUrl = document.selectFirst(".poster img")?.absUrl("src")
         status = parseStatus(info.select(".line:has(.fa-ellipsis-h) .result .label-status").text())
     }
 
-    private fun parseStatus(status: String?) = when {
-        status == null -> SManga.UNKNOWN
-        listOf("Đang ra", "Đang tiến hành", "Updating").any { status.contains(it, ignoreCase = true) } -> SManga.ONGOING
-        listOf("Hoàn thành", "Đã hoàn thành", "Full").any { status.contains(it, ignoreCase = true) } -> SManga.COMPLETED
-        else -> SManga.UNKNOWN
+    private fun parseStatus(status: String?): SManga.Status = when {
+        status == null -> SManga.Status.UNKNOWN
+        listOf("Đang ra", "Đang tiến hành", "Updating").any { status.contains(it, ignoreCase = true) } -> SManga.Status.ONGOING
+        listOf("Hoàn thành", "Đã hoàn thành", "Full").any { status.contains(it, ignoreCase = true) } -> SManga.Status.COMPLETED
+        else -> SManga.Status.UNKNOWN
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select("#chapter-list .item").map { element ->
@@ -158,7 +158,7 @@ abstract class TruyenQQComVN : KeiSource() {
             val anchor = element.selectFirst(".item-name a")!!
             setUrlWithoutDomain(anchor.absUrl("href"))
             name = anchor.text()
-            date_upload = parseRelativeDate(element.selectFirst(".item-time")?.text())
+            dateUpload = parseRelativeDate(element.selectFirst(".item-time")?.text())
         }
     }
 

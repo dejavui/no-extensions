@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.extension.vi.matodex
 
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import keiyoushi.utils.tryParseDateTime
 import kotlinx.serialization.Serializable
 import java.time.ZoneId
@@ -25,7 +25,7 @@ class MatoInfoDto(
         url = MANGA_URL
         title = this@MatoInfoDto.title
         author = AUTHOR
-        thumbnail_url = cover
+        thumbnailUrl = cover
         description = buildString {
             if (altTitles.isNotEmpty()) {
                 append("Tên khác: ${altTitles.joinToString()}\n\n")
@@ -34,9 +34,9 @@ class MatoInfoDto(
             append(this@MatoInfoDto.description)
         }
         status = when (this@MatoInfoDto.status) {
-            "ongoing" -> SManga.ONGOING
-            "completed" -> SManga.COMPLETED
-            else -> SManga.UNKNOWN
+            "ongoing" -> SManga.Status.ONGOING
+            "completed" -> SManga.Status.COMPLETED
+            else -> SManga.Status.UNKNOWN
         }
         initialized = true
     }
@@ -52,8 +52,8 @@ class MatoChapterDto(
     fun toSChapter(): SChapter = SChapter.create().apply {
         url = id
         name = title
-        chapter_number = number.toFloat()
-        date_upload = dateFormat.tryParseDateTime(publishedAt, vnZone)
+        chapterNumber = number.toFloat()
+        dateUpload = dateFormat.tryParseDateTime(publishedAt, vnZone)
     }
 }
 

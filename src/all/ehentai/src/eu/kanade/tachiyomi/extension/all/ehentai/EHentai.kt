@@ -7,15 +7,15 @@ import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
-import eu.kanade.tachiyomi.source.model.MangasPage
-import eu.kanade.tachiyomi.source.model.Page
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.source.KeiSource
-import keiyoushi.source.SMangaUpdate
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
@@ -86,13 +86,13 @@ abstract class EHentai :
 
     private fun isLangNatural(): Boolean = lang !in listOf("all", "none", "other")
 
-    override suspend fun getPopularManga(page: Int): MangasPage = if (isLangNatural()) {
+    override suspend fun getPopularMangaList(page: Int): MangasPage = if (isLangNatural()) {
         loadListing("$baseUrl/?f_search=${languageTag()}&f_srdd=5&f_sr=on", page)
     } else {
-        getLatestUpdates(page)
+        getLatestMangaList(page)
     }
 
-    override suspend fun getLatestUpdates(page: Int): MangasPage = loadListing(baseUrl, page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = loadListing(baseUrl, page)
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.startsWith(PREFIX_ID_SEARCH)) {
@@ -211,7 +211,7 @@ abstract class EHentai :
         .appendQueryParameter(param, value)
         .toString()
 
-    override suspend fun fetchMangaUpdate(
+    override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
         fetchDetails: Boolean,
@@ -223,7 +223,7 @@ abstract class EHentai :
                 SChapter.create().apply {
                     url = manga.url
                     name = "Chapter"
-                    chapter_number = 1f
+                    chapterNumber = 1f
                 },
             )
         } else {

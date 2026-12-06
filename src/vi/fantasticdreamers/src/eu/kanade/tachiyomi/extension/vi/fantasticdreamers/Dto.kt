@@ -1,7 +1,7 @@
 package eu.kanade.tachiyomi.extension.vi.fantasticdreamers
 
-import eu.kanade.tachiyomi.source.model.SChapter
-import eu.kanade.tachiyomi.source.model.SManga
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.OffsetDateTime
@@ -30,14 +30,14 @@ class BloggerEntryDto(
     fun toSManga(baseUrl: String) = SManga.create().apply {
         title = this@BloggerEntryDto.title?.t ?: ""
         url = this@BloggerEntryDto.link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
-        thumbnail_url = this@BloggerEntryDto.thumbnail?.url?.replace("/s72-c", "/w600")
+        thumbnailUrl = this@BloggerEntryDto.thumbnail?.url?.replace("/s72-c", "/w600")
             ?.replace("/s1600", "/w600")
     }
 
     fun toSChapter(baseUrl: String) = SChapter.create().apply {
         name = this@BloggerEntryDto.title?.t ?: ""
         url = this@BloggerEntryDto.link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
-        date_upload = runCatching {
+        dateUpload = runCatching {
             OffsetDateTime.parse(this@BloggerEntryDto.published?.t).toInstant().toEpochMilli()
         }.getOrDefault(0L)
     }
