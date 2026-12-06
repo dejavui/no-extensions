@@ -59,11 +59,6 @@ abstract class HentaiCB : Madara() {
         return super.getSearchMangaList(page, queryFixed, filters)
     }
 
-    private val oldMangaUrlRegex get() = Regex("""^$baseUrl/\w+/""")
-
-    override fun getMangaUrl(manga: SManga): String = super.getMangaUrl(manga)
-        .replace(oldMangaUrlRegex, "$baseUrl/$mangaSubString/")
-
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
         val document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
