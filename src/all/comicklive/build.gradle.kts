@@ -8,8 +8,6 @@ keiyoushi {
     name = "Comick (Unoriginal)"
     versionCode = 9
     contentWarning = ContentWarning.MIXED
-    libVersion = "1.6"
-
     listOf(
         "all", "en", "ru", "vi", "fr", "pl", "id", "tr", "it", "es", "uk",
         "de", "ko", "th", "ro", "ms", "ja", "sv", "no",

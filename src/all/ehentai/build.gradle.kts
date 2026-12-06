@@ -8,8 +8,6 @@ keiyoushi {
     name = "E-Hentai"
     versionCode = 35
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
-
     val languages = listOf(
         "all", "ja", "en", "zh", "nl", "fr", "de", "hu", "it", "ko", "pl", "pt-BR", "ru", "es", "th", "vi",
     )

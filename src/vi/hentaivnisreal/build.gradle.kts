@@ -8,8 +8,6 @@ keiyoushi {
     name = "HentaiVN Is Real"
     versionCode = 3
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
-
     source {
         baseUrl {
             custom("https://hentaivnreal.com")

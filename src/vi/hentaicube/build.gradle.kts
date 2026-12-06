@@ -8,7 +8,6 @@ keiyoushi {
     name = "HentaiCB"
     versionCode = 42
     contentWarning = ContentWarning.NSFW
-    libVersion = "1.6"
     theme = "madara"
 
     source {

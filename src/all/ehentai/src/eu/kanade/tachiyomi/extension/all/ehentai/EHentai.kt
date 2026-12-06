@@ -220,11 +220,7 @@ abstract class EHentai :
         val updatedManga = if (fetchDetails) Parser.parseDetails(client.get(getMangaUrl(manga), Fetch.DOCUMENT), manga.url) else manga
         val updatedChapters = if (fetchChapters) {
             listOf(
-                SChapter.create().apply {
-                    url = manga.url
-                    name = "Chapter"
-                    chapterNumber = 1f
-                },
+                SChapter(url = manga.url, name = "Chapter", chapterNumber = 1f),
             )
         } else {
             chapters
