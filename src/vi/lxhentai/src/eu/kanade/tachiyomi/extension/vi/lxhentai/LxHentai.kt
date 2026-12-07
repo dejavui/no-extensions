@@ -456,7 +456,8 @@ abstract class LxHentai : KeiSource() {
     override fun getImageRequest(page: Page): Request {
         val (chapterUrl, actionToken) = decodePageMetadata(page.url)
         val imageUrl = page.imageUrl ?: throw Exception("Không tìm thấy URL ảnh")
-        return super.getImageRequest(page).newBuilder().url(imageUrl)
+        return Request.Builder()
+            .url(imageUrl)
             .headers(imageHeaders(chapterUrl, actionToken))
             .cacheControl(DEFAULT_CACHE_CONTROL)
             .build()
