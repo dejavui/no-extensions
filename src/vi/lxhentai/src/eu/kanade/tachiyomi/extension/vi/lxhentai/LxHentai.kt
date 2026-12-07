@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.extension.vi.lxhentai
 import android.util.Base64
 import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
+import keiyoushi.network.DEFAULT_CACHE_CONTROL
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -456,7 +457,9 @@ abstract class LxHentai : KeiSource() {
         val (chapterUrl, actionToken) = decodePageMetadata(page.url)
         val imageUrl = page.imageUrl ?: throw Exception("Không tìm thấy URL ảnh")
         return super.getImageRequest(page).newBuilder().url(imageUrl)
-            .headers(imageHeaders(chapterUrl, actionToken)).build()
+            .headers(imageHeaders(chapterUrl, actionToken))
+            .cacheControl(DEFAULT_CACHE_CONTROL)
+            .build()
     }
 
     private fun imageHeaders(chapterUrl: String, actionToken: String) = super.headersBuilder()
