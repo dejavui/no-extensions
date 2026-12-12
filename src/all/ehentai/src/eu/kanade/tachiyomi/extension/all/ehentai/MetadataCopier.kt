@@ -35,7 +35,7 @@ fun ExGalleryMetadata.copyTo(manga: SManga) {
         }
         .sorted()
 
-    manga.genre = tagGenres.joinToString().takeIf(String::isNotBlank)
+    manga.genres = tagGenres
 
     // Try to automatically identify if it is ongoing
     manga.status = SManga.Status.COMPLETED
