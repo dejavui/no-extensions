@@ -150,7 +150,7 @@ abstract class TruyenGGVN : KeiSource() {
     private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
         title = document.select("h1[itemprop=name]").text()
         author = document.select("span:contains(Tác Giả) + span").text()
-        genre = document.select(".book-genres ul li a").joinToString { it.text() }
+        genres = document.select(".book-genres ul li a").map { it.text() }
         status = parseStatus(document.select("span:contains(Tình trạng) + span").text())
         description = document.selectFirst(".detail-content")?.wholeText()?.trim()
         thumbnailUrl = document.selectFirst(".image img")?.absUrl("src")

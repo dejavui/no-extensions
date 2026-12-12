@@ -135,7 +135,7 @@ abstract class HentaiVNIsReal : KeiSource() {
         val info = document.selectFirst("div.page-info")!!
         title = info.selectFirst("h1 a")!!.text()
         author = info.select("span.info:contains(Tác giả:) + span").text()
-        genre = info.select("span.info:contains(Thể Loại:) ~ span a.tag").joinToString { it.text() }
+        genres = info.select("span.info:contains(Thể Loại:) ~ span a.tag").map { it.text() }
         status = parseStatus(info.select("span.info:contains(Tình Trạng:) + span").text())
         thumbnailUrl = document.selectFirst("div.page-ava img")?.absUrl("src")
 

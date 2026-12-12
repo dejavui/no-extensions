@@ -70,13 +70,13 @@ class Hentai(
             append("Favorited by: ", numFavorites, "\n")
             append(getTagDescription(this@Hentai))
         }
-        genre = getTags(this@Hentai)
+        genres = getTags(this@Hentai).split(", ").filter(String::isNotBlank)
         updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
     }
 
     fun toSChapter(): SChapter = SChapter.create().apply {
         name = "Chapter"
-        scanlator = getGroups(this@Hentai)
+        scanlators = this@Hentai.tags.filter { it.type == "group" }.map { it.name }
         dateUpload = uploadDate * 1000
         url = "/g/$id/"
     }

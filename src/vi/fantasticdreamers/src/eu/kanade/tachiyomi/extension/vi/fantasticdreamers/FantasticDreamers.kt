@@ -56,7 +56,7 @@ abstract class FantasticDreamers : KeiSource() {
                 if (fetchDetails) {
                     manga.apply {
                         description = document.selectFirst("#synopsis")?.text()
-                        genre = document.select("article.oh.a2 .label").joinToString { it.text() }
+                        genres = document.select("article.oh.a2 .label").map { it.text() }
 
                         document.select("#extra-info .y6x11p").forEach { element ->
                             val text = element.text()

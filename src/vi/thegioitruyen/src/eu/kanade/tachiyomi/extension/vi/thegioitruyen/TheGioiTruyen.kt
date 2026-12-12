@@ -137,7 +137,7 @@ abstract class TheGioiTruyen : KeiSource() {
             if (altName != null) append("Tên khác: $altName \n\n")
             append(document.selectFirst(".tgt-desc")?.wholeText()?.trim())
         }.trim()
-        genre = document.select("a.tgt-genre-tag").joinToString { it.text() }
+        genres = document.select("a.tgt-genre-tag").map { it.text() }
         author = document.selectFirst("th:contains(Tác giả) + td")?.text()
         status = parseStatus(document.selectFirst("th:contains(Tình trạng) + td")?.text())
     }

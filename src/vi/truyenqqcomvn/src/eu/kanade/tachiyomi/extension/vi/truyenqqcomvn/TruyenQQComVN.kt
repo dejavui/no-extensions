@@ -139,7 +139,7 @@ abstract class TruyenQQComVN : KeiSource() {
 
         title = document.selectFirst("h1[itemprop=name]")?.text()!!
         author = info.select(".line:has(.fa-user) .result span").joinToString { it.text() }
-        genre = info.select(".line:has(.fa-folder) .result a").joinToString { it.text() }
+        genres = info.select(".line:has(.fa-folder) .result a").map { it.text() }
         description = document.selectFirst("div[itemprop=description]")?.wholeText()?.trim()
 
         thumbnailUrl = document.selectFirst(".poster img")?.absUrl("src")

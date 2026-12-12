@@ -79,7 +79,7 @@ internal fun Gallery.toSManga(): SManga = SManga.create().apply {
     url = galleryurl
     author = groups?.joinToString { it.formatted } ?: artists?.joinToString { it.formatted }
     artist = artists?.joinToString { it.formatted }
-    genre = tags?.joinToString { it.formatted }
+    genres = tags?.map { it.formatted }.orEmpty()
     thumbnailUrl = files.firstOrNull()?.let {
         HttpUrl.Builder().apply {
             scheme("https")

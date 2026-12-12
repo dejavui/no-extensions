@@ -93,7 +93,7 @@ class MangaDto(
 
         thumbnailUrl = (if (useMobileCover) coverMobileUrl ?: coverUrl else coverUrl)?.normalizeStorageUrl()
         tags?.map { it.name }?.let {
-            genre = it.joinToString()
+            genres = it
             status = when {
                 it.contains("đang tiến hành") -> SManga.Status.ONGOING
                 it.contains("đã hoàn thành") -> SManga.Status.COMPLETED

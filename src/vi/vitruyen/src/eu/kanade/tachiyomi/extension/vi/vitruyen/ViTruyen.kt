@@ -132,7 +132,7 @@ abstract class ViTruyen : KeiSource() {
                 append(it)
             }
         }.trim()
-        genre = hero.select("a[href*='/the-loai/']").joinToString { it.text() }
+        genres = hero.select("a[href*='/the-loai/']").map { it.text() }
         author = hero.selectFirst(".mt-4:contains(Tác giả) a")?.text()
             ?: hero.selectFirst(".mt-4:contains(Tác giả)")?.ownText()
         artist = hero.selectFirst(".mt-4:contains(Họa sĩ) a")?.text()

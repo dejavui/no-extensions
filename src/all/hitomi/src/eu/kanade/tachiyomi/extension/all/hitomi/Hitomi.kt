@@ -161,7 +161,7 @@ abstract class Hitomi : KeiSource() {
         val chapter = SChapter.create().apply {
             name = "Chapter"
             url = gallery.galleryurl
-            scanlator = gallery.type
+            scanlators = gallery.type?.let(::listOf).orEmpty()
             dateUpload = dateFormat.tryParseZonedDateTime(gallery.date)
         }
 
