@@ -7,6 +7,6 @@ import java.util.Locale
 
 @Source
 abstract class TruyenTranhDamMy : Madara() {
-    override val chapterDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.forLanguageTag("vi"))
+    override val chapterDateFormat = DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.forLanguageTag("vi"))
     override val chapterMode = ChapterMode.AdminAjax
 }
