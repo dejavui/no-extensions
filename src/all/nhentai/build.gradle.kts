@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "NHentai"
-    versionCode = 66
+    versionCode = 67
     contentWarning = ContentWarning.NSFW
     listOf("all", "en", "zh", "ja").forEach { sourceLang ->
         source {

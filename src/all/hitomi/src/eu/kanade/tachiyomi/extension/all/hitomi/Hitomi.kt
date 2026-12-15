@@ -158,12 +158,12 @@ abstract class Hitomi : KeiSource() {
     ): SMangaUpdate {
         val gallery = getGallery(manga.url.galleryId())
 
-        val chapter = SChapter.create().apply {
-            name = "Chapter"
-            url = gallery.galleryurl
-            scanlators = gallery.type?.let(::listOf).orEmpty()
-            dateUpload = dateFormat.tryParseZonedDateTime(gallery.date)
-        }
+        val chapter = SChapter(
+            url = gallery.galleryurl,
+            name = "Chapter",
+            scanlators = gallery.type?.let(::listOf).orEmpty(),
+            dateUpload = dateFormat.tryParseZonedDateTime(gallery.date),
+        )
 
         return SMangaUpdate(
             manga = if (fetchDetails) gallery.toSManga() else manga,

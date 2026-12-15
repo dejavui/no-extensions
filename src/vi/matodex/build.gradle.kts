@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "MatoDex"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
     source {
         lang = "vi"

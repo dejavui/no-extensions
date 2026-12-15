@@ -31,13 +31,13 @@ object Parser {
             val link = element.selectFirst("a") ?: return@mapNotNull null
             val galleryTitle = link.selectFirst(".glink")?.text() ?: return@mapNotNull null
 
-            SManga.create().apply {
-                title = galleryTitle
-                url = ExGalleryMetadata.normalizeUrl(link.attr("href"))
+            SManga(
+                url = ExGalleryMetadata.normalizeUrl(link.attr("href")),
+                title = galleryTitle,
                 thumbnailUrl = element.parent()?.selectFirst(".glthumb img")?.let { img ->
                     img.absUrl("data-src").ifEmpty { img.absUrl("src") }.ifEmpty { null }
-                }
-            }
+                },
+            )
         }
 
         val nextId = doc.selectFirst("a#unext[href]")?.absUrl("href")?.toHttpUrlOrNull()?.queryParameter("next")
@@ -80,7 +80,7 @@ object Parser {
                                         left.removeSuffix(":")
                                             .lowercase()
                                     ) {
-                                        "posted" -> datePosted = EX_DATE_FORMATTER.tryParseDateTime(right, ZoneOffset.UTC).takeIf { it != 0L }
+                                        "posted" -> datePosted = EX_DATE_FORMATTER.tryParseDateTime(right, ZoneOffset.UTC).takeIf { date -> date != 0L }
                                         "visible" -> visible = right.nullIfBlank()
                                         "language" -> {
                                             language = right.removeSuffix(TR_SUFFIX).trim().nullIfBlank()
@@ -121,9 +121,12 @@ object Parser {
             }
         }
 
-        return SManga.create().apply {
+        return SManga(
+            url = metadata.url ?: storedUrl ?: galleryPath,
+            title = metadata.title ?: metadata.altTitle ?: error("Title not found"),
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE,
+        ).apply {
             metadata.copyTo(this)
-            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
         }
     }
 

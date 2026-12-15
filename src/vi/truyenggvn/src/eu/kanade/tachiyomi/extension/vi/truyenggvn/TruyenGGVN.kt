@@ -12,6 +12,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -39,12 +40,12 @@ abstract class TruyenGGVN : KeiSource() {
 
     private fun mangaFromElement(document: Document): MangasPage {
         val mangas = document.select("#main_homepage ul.list_grid.grid li").map { element ->
-            SManga.create().apply {
-                val link = element.selectFirst("h3 a")!!
-                setUrlWithoutDomain(link.absUrl("href"))
-                title = link.text()
-                thumbnailUrl = element.selectFirst("img")?.absUrl("src")
-            }
+            val link = element.selectFirst("h3 a")!!
+            SManga(
+                url = getUrlWithoutDomain(link.absUrl("href")),
+                title = link.text(),
+                thumbnailUrl = element.selectFirst("img")?.absUrl("src"),
+            )
         }
 
         val hasNextPage = document.selectFirst(".page_redirect a:contains(›)") != null
@@ -128,9 +129,7 @@ abstract class TruyenGGVN : KeiSource() {
         val mangaPath = "/truyen-tranh/$mangaSlug"
 
         val document = client.get("$baseUrl$mangaPath", Fetch.DOCUMENT).asJsoup()
-        return parseMangaDetails(document).apply {
-            setUrlWithoutDomain(mangaPath)
-        }
+        return parseMangaDetails(mangaPath, document)
     }
 
     // =============================== Details ==============================
@@ -143,28 +142,30 @@ abstract class TruyenGGVN : KeiSource() {
     ): SMangaUpdate {
         client.get(getMangaUrl(manga), Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
-            return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
+            return SMangaUpdate(parseMangaDetails(manga.url, document), parseChapterList(document))
         }
     }
 
-    private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
-        title = document.select("h1[itemprop=name]").text()
-        author = document.select("span:contains(Tác Giả) + span").text()
-        genres = document.select(".book-genres ul li a").map { it.text() }
-        status = parseStatus(document.select("span:contains(Tình trạng) + span").text())
-        description = document.selectFirst(".detail-content")?.wholeText()?.trim()
-        thumbnailUrl = document.selectFirst(".image img")?.absUrl("src")
-    }
+    private fun parseMangaDetails(mangaUrl: String, document: Document): SManga = SManga(
+        url = mangaUrl,
+        title = document.select("h1[itemprop=name]").text(),
+        author = document.select("span:contains(Tác Giả) + span").text().takeIf { it.isNotBlank() },
+        genres = document.select(".book-genres ul li a").map { it.text() },
+        status = parseStatus(document.select("span:contains(Tình trạng) + span").text()),
+        description = document.selectFirst(".detail-content")?.wholeText()?.trim(),
+        thumbnailUrl = document.selectFirst(".image img")?.absUrl("src"),
+        initialized = true,
+    )
 
     // ============================== Chapters ==============================
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select(".list_chapter .works-chapter-item").map { element ->
-        SChapter.create().apply {
-            val link = element.selectFirst("a")!!
-            setUrlWithoutDomain(link.absUrl("href"))
-            name = link.text()
-            dateUpload = dateFormat.tryParseDate(element.selectFirst(".time-chap")?.text(), dateZone)
-        }
+        val link = element.selectFirst("a")!!
+        SChapter(
+            url = getUrlWithoutDomain(link.absUrl("href")),
+            name = link.text(),
+            dateUpload = dateFormat.tryParseDate(element.selectFirst(".time-chap")?.text(), dateZone),
+        )
     }
 
     // =============================== Pages ================================

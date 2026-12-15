@@ -94,14 +94,12 @@ abstract class CuuTruyen :
             if (id.toIntOrNull() == null) {
                 throw Exception("ID tìm kiếm không hợp lệ (phải là một số).")
             }
-            val manga = SManga.create().apply { this.url = id }
-            val details = getMangaUpdate(
-                manga,
-                emptyList(),
-                fetchDetails = true,
-                fetchChapters = false,
-            ).manga()
-            return MangasPage(listOf(details), false)
+            val manga = client.get("$apiUrl/mangas/$id", Fetch.NONE).use { response ->
+                response.parseAs<ResponseDto<MangaDto>>()
+                    .data
+                    .toSManga(preferences.useMobileCover)
+            }
+            return MangasPage(listOf(manga), false)
         }
 
         val url = apiUrl.toHttpUrl().newBuilder().apply {

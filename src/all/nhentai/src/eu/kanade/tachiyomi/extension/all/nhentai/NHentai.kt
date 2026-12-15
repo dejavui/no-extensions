@@ -115,7 +115,7 @@ class NHentai(
                 .addQueryParameter("page", offsetPage.toString())
         } else {
             "$apiUrl/search".toHttpUrl().newBuilder()
-                // Blank query (Multi + sort by popular month/week/day) shows a 404 page
+                // Blank query (Multi + sort by popular month/week/day) shows a 404-page
                 // Searching for `""` is a hacky way to return everything without any filtering
                 .addQueryParameter("query", "$query $nhLangSearch$advQuery".trim().ifBlank { "\"\"" })
                 .addQueryParameter("page", offsetPage.toString())

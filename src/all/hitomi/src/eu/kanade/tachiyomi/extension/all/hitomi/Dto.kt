@@ -74,12 +74,9 @@ class Parody(
     val formatted get() = parody.toCamelCase()
 }
 
-internal fun Gallery.toSManga(): SManga = SManga.create().apply {
-    title = this@toSManga.title
-    url = galleryurl
-    author = groups?.joinToString { it.formatted } ?: artists?.joinToString { it.formatted }
-    artist = artists?.joinToString { it.formatted }
-    genres = tags?.map { it.formatted }.orEmpty()
+internal fun Gallery.toSManga(): SManga = SManga(
+    url = galleryurl,
+    title = title,
     thumbnailUrl = files.firstOrNull()?.let {
         HttpUrl.Builder().apply {
             scheme("https")
@@ -88,7 +85,10 @@ internal fun Gallery.toSManga(): SManga = SManga.create().apply {
             addQueryParameter(IMAGE_GIF, it.isGif.toString())
             fragment(it.hash)
         }.toString()
-    }
+    },
+    artist = artists?.joinToString { it.formatted },
+    author = groups?.joinToString { it.formatted } ?: artists?.joinToString { it.formatted },
+    status = SManga.Status.COMPLETED,
     description = buildString {
         japaneseTitle?.let {
             append("Japanese title: ", it, "\n")
@@ -102,11 +102,11 @@ internal fun Gallery.toSManga(): SManga = SManga.create().apply {
         type?.let { append("Type: ", it, "\n") }
         append("Pages: ", files.size, "\n")
         language?.let { append("Language: ", language) }
-    }
-    status = SManga.Status.COMPLETED
-    updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
-    initialized = true
-}
+    },
+    genres = tags?.map { it.formatted }.orEmpty(),
+    updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE,
+    initialized = true,
+)
 
 private fun String.toCamelCase(): String = buildString(length) {
     var capitalize = true

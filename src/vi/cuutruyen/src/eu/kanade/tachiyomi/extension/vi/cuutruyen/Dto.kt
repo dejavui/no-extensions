@@ -68,11 +68,18 @@ class MangaDto(
     private val tags: List<TagDto>? = null,
     private val titles: List<TitleDto>? = null,
 ) {
-    fun toSManga(useMobileCover: Boolean): SManga = SManga.create().apply {
-        url = id.toString()
-        title = name ?: ""
-        author = this@MangaDto.author?.name ?: authorName
-        description = buildString {
+    fun toSManga(useMobileCover: Boolean): SManga {
+        val mangaTags = tags?.map { it.name }
+        val mangaStatus = mangaTags?.let {
+            when {
+                it.contains("đang tiến hành") -> SManga.Status.ONGOING
+                it.contains("đã hoàn thành") -> SManga.Status.COMPLETED
+                it.contains("tạm ngưng") -> SManga.Status.ON_HIATUS
+                else -> SManga.Status.UNKNOWN
+            }
+        } ?: SManga.Status.UNKNOWN
+
+        val mangaDescription = buildString {
             if (team != null) {
                 append("Nhóm dịch: ")
                 appendLine(team.name.replaceFirstChar { it.uppercase() })
@@ -91,16 +98,15 @@ class MangaDto(
             append(this@MangaDto.description ?: "")
         }
 
-        thumbnailUrl = (if (useMobileCover) coverMobileUrl ?: coverUrl else coverUrl)?.normalizeStorageUrl()
-        tags?.map { it.name }?.let {
-            genres = it
-            status = when {
-                it.contains("đang tiến hành") -> SManga.Status.ONGOING
-                it.contains("đã hoàn thành") -> SManga.Status.COMPLETED
-                it.contains("tạm ngưng") -> SManga.Status.ON_HIATUS
-                else -> SManga.Status.UNKNOWN
-            }
-        }
+        return SManga(
+            url = id.toString(),
+            title = name!!,
+            author = this@MangaDto.author?.name ?: authorName,
+            description = mangaDescription,
+            thumbnailUrl = (if (useMobileCover) coverMobileUrl ?: coverUrl else coverUrl)?.normalizeStorageUrl(),
+            genres = mangaTags.orEmpty(),
+            status = mangaStatus,
+        )
     }
 }
 
@@ -113,10 +119,8 @@ class ChapterDto(
     private val name: String? = null,
     val pages: List<PageDto>? = null,
 ) {
-    fun toSChapter(mangaId: String) = SChapter.create().apply {
-        url = id.toString()
-        memo = buildJsonObject { put("mangaId", JsonPrimitive(mangaId)) }
-        name = buildString {
+    fun toSChapter(mangaId: String): SChapter {
+        val chapterName = buildString {
             append("Chương ")
             append(this@ChapterDto.number)
 
@@ -125,8 +129,14 @@ class ChapterDto(
                 append(this@ChapterDto.name)
             }
         }
-        dateUpload = dateFormat.tryParseZonedDateTime(createdAt)
-        chapterNumber = number.toFloatOrNull() ?: -1f
+
+        return SChapter(
+            url = id.toString(),
+            name = chapterName,
+            chapterNumber = number.toFloatOrNull() ?: -1f,
+            dateUpload = dateFormat.tryParseZonedDateTime(createdAt),
+            memo = buildJsonObject { put("mangaId", JsonPrimitive(mangaId)) },
+        )
     }
 }
 

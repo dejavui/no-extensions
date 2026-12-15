@@ -27,19 +27,28 @@ class BloggerEntryDto(
     val content: BloggerTextDto? = null,
     @SerialName($$"media$thumbnail") val thumbnail: BloggerThumbnailDto? = null,
 ) {
-    fun toSManga(baseUrl: String) = SManga.create().apply {
-        title = this@BloggerEntryDto.title?.t ?: ""
-        url = this@BloggerEntryDto.link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
-        thumbnailUrl = this@BloggerEntryDto.thumbnail?.url?.replace("/s72-c", "/w600")
-            ?.replace("/s1600", "/w600")
+    fun toSManga(baseUrl: String): SManga {
+        val entryTitle = title?.t ?: error("Title missing")
+        val entryUrl = link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
+        val thumb = thumbnail?.url?.replace("/s72-c", "/w600")?.replace("/s1600", "/w600")
+
+        return SManga(
+            url = entryUrl,
+            title = entryTitle,
+            thumbnailUrl = thumb,
+        )
     }
 
-    fun toSChapter(baseUrl: String) = SChapter.create().apply {
-        name = this@BloggerEntryDto.title?.t ?: ""
-        url = this@BloggerEntryDto.link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
-        dateUpload = runCatching {
-            OffsetDateTime.parse(this@BloggerEntryDto.published?.t).toInstant().toEpochMilli()
-        }.getOrDefault(0L)
+    fun toSChapter(baseUrl: String): SChapter {
+        val chapterName = title?.t ?: error("Title missing")
+        val chapterUrl = link?.find { it.rel == "alternate" }?.href?.substringAfter(baseUrl) ?: ""
+        val uploadDate = OffsetDateTime.parse(published?.t).toInstant().toEpochMilli()
+
+        return SChapter(
+            url = chapterUrl,
+            name = chapterName,
+            dateUpload = uploadDate,
+        )
     }
 }
 

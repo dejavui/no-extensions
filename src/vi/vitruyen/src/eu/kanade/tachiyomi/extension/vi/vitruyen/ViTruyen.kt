@@ -12,6 +12,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -85,11 +86,11 @@ abstract class ViTruyen : KeiSource() {
     private fun parseMangaPage(response: Response): MangasPage {
         val res = response.parseAs<Data>()
         val manga = res.items.map {
-            SManga.create().apply {
-                setUrlWithoutDomain("$baseUrl/" + it.slug)
-                title = it.name
-                thumbnailUrl = it.image
-            }
+            SManga(
+                url = getUrlWithoutDomain(baseUrl + it.slug),
+                title = it.name,
+                thumbnailUrl = it.image,
+            )
         }
 
         val hasNextPage = res.page < res.totalPages
@@ -99,9 +100,10 @@ abstract class ViTruyen : KeiSource() {
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host == baseUrl.toHttpUrl().host) {
-            val manga = SManga.create().apply {
-                this.url = url.encodedPath
-            }
+            val manga = SManga(
+                url = url.encodedPath,
+                title = "",
+            )
             return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
         }
         return null
@@ -116,55 +118,61 @@ abstract class ViTruyen : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
-        return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
+        return SMangaUpdate(parseMangaDetails(manga.url, document), parseChapterList(document))
     }
 
-    private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
+    private fun parseMangaDetails(mangaUrl: String, document: Document): SManga {
         val hero = document.selectFirst(".v2-detail-hero")!!
         val alternativeName = hero.selectFirst(".mt-4:contains(Tên khác) p")
-        title = hero.selectFirst("h1")?.text()!!
-        thumbnailUrl = hero.selectFirst("img")?.attr("abs:src")
-        description = buildString {
-            alternativeName?.text()?.let {
-                append("Tên khác: ", it, "\n\n")
-            }
-            hero.selectFirst(".v2-creator-rich-content")?.wholeText()?.trim()?.let {
-                append(it)
-            }
-        }.trim()
-        genres = hero.select("a[href*='/the-loai/']").map { it.text() }
-        author = hero.selectFirst(".mt-4:contains(Tác giả) a")?.text()
-            ?: hero.selectFirst(".mt-4:contains(Tác giả)")?.ownText()
-        artist = hero.selectFirst(".mt-4:contains(Họa sĩ) a")?.text()
-            ?: hero.selectFirst(".mt-4:contains(Họa sĩ)")?.ownText()
-        status = when {
-            hero.selectFirst("span:contains(Đang cập nhật)") != null -> SManga.Status.ONGOING
-            hero.selectFirst("span:contains(Hoàn thành)") != null -> SManga.Status.COMPLETED
-            else -> SManga.Status.UNKNOWN
-        }
+        return SManga(
+            url = mangaUrl,
+            title = hero.selectFirst("h1")?.text()!!,
+            thumbnailUrl = hero.selectFirst("img")?.attr("abs:src"),
+            description = buildString {
+                alternativeName?.text()?.let {
+                    append("Tên khác: ", it, "\n\n")
+                }
+                hero.selectFirst(".v2-creator-rich-content")?.wholeText()?.trim()?.let {
+                    append(it)
+                }
+            }.trim(),
+            genres = hero.select("a[href*='/the-loai/']").map { it.text() },
+            author = hero.selectFirst(".mt-4:contains(Tác giả) a")?.text()
+                ?: hero.selectFirst(".mt-4:contains(Tác giả)")?.ownText(),
+            artist = hero.selectFirst(".mt-4:contains(Họa sĩ) a")?.text()
+                ?: hero.selectFirst(".mt-4:contains(Họa sĩ)")?.ownText(),
+            status = when {
+                hero.selectFirst("span:contains(Đang cập nhật)") != null -> SManga.Status.ONGOING
+                hero.selectFirst("span:contains(Hoàn thành)") != null -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
+            },
+        )
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select(".v2-chapter-list a.v2-chapter-item").map { element ->
-        SChapter.create().apply {
-            setUrlWithoutDomain(element.absUrl("href"))
-            name = element.select(".v2-chapter-item-title").text()
+        val rawName = element.select(".v2-chapter-item-title").text()
+        val isLocked = element.select("i.fa-lock").isNotEmpty() ||
+            element.text().contains("Khóa")
+        val isUnlocked = element.select("i.fa-unlock, i.fa-check").isNotEmpty() ||
+            element.text().contains("Đã mở")
+        val isFree = element.text().contains("Miễn phí")
 
-            val isLocked = element.select("i.fa-lock").isNotEmpty() ||
-                element.text().contains("Khóa")
-            val isUnlocked = element.select("i.fa-unlock, i.fa-check").isNotEmpty() ||
-                element.text().contains("Đã mở")
-            val isFree = element.text().contains("Miễn phí")
-
+        val chapterName = buildString {
+            append(rawName)
             if (isLocked) {
-                name += " 🔒"
+                append(" 🔒")
             } else if (isUnlocked) {
-                name += " 🔓"
+                append(" 🔓")
             } else if (isFree) {
-                name += " 🆓"
+                append(" 🆓")
             }
-
-            dateUpload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone)
         }
+
+        SChapter(
+            url = getUrlWithoutDomain(element.absUrl("href")),
+            name = chapterName,
+            dateUpload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone),
+        )
     }
 
     // =============================== Pages ================================

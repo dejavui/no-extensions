@@ -11,6 +11,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
@@ -33,14 +34,14 @@ abstract class TheGioiTruyen : KeiSource() {
 
     override suspend fun getPopularMangaList(page: Int): MangasPage {
         val pagePart = if (page > 1) "page/$page/" else ""
-        val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT)
-        return parseMangaList(response.asJsoup())
+        val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT).asJsoup()
+        return parseMangaList(response)
     }
 
     override suspend fun getLatestMangaList(page: Int): MangasPage {
         val pagePart = if (page > 1) "page/$page/" else ""
-        val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT)
-        return parseMangaList(response.asJsoup())
+        val response = client.get("$baseUrl/truyen/$pagePart", Fetch.DOCUMENT).asJsoup()
+        return parseMangaList(response)
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
@@ -51,16 +52,16 @@ abstract class TheGioiTruyen : KeiSource() {
                 .addQueryParameter("post_type", "truyen")
                 .addQueryParameter("s", query)
                 .build()
-            val response = client.get(url, Fetch.DOCUMENT)
-            return parseMangaList(response.asJsoup())
+            val response = client.get(url, Fetch.DOCUMENT).asJsoup()
+            return parseMangaList(response)
         }
 
         val genreFilter = filters.firstInstanceOrNull<GenreFilter>()
         if (genreFilter != null && genreFilter.state != 0) {
             val genreSlug = genreFilter.values[genreFilter.state].value
             val url = "$baseUrl/the-loai/$genreSlug/$pagePart"
-            val response = client.get(url, Fetch.DOCUMENT)
-            return parseMangaList(response.asJsoup())
+            val response = client.get(url, Fetch.DOCUMENT).asJsoup()
+            return parseMangaList(response)
         }
 
         return getPopularMangaList(page)
@@ -68,12 +69,12 @@ abstract class TheGioiTruyen : KeiSource() {
 
     private fun parseMangaList(document: Document): MangasPage {
         val mangas = document.select(".tgt-card").map { element ->
-            SManga.create().apply {
-                val titleAnchor = element.selectFirst("a.tgt-card-title")!!
-                setUrlWithoutDomain(titleAnchor.absUrl("href"))
-                title = titleAnchor.text()
-                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src")
-            }
+            val titleAnchor = element.selectFirst("a.tgt-card-title")!!
+            SManga(
+                url = getUrlWithoutDomain(titleAnchor.absUrl("href")),
+                title = titleAnchor.text(),
+                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src"),
+            )
         }
         val hasNextPage = document.selectFirst(".next.page-numbers") != null
         return MangasPage(mangas, hasNextPage)
@@ -84,9 +85,13 @@ abstract class TheGioiTruyen : KeiSource() {
         val path = url.encodedPath
         if (!path.contains("/truyen/")) return null
 
-        return SManga.create().apply {
-            this.url = path
-        }
+        val manga = SManga(
+            url = path,
+            title = "",
+        )
+        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+            .manga()
+            .apply { initialized = true }
     }
 
     override val supportsFilterFetching: Boolean get() = true
@@ -125,21 +130,25 @@ abstract class TheGioiTruyen : KeiSource() {
         )
     }
 
-    private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
-        url = manga.url
-        memo = manga.memo
+    private fun parseMangaDetails(document: Document, manga: SManga): SManga {
         val altName = document.selectFirst(".tgt-info-origin")?.text()
-
-        title = document.selectFirst("h1.tgt-info-title")?.text()
+        val mangaTitle = document.selectFirst("h1.tgt-info-title")?.text()
             ?: document.selectFirst("p.tgt-sidebar-title")!!.text()
-        thumbnailUrl = document.selectFirst(".tgt-info-thumb img")?.attr("abs:src")
-        description = buildString {
+        val mangaDescription = buildString {
             if (altName != null) append("Tên khác: $altName \n\n")
             append(document.selectFirst(".tgt-desc")?.wholeText()?.trim())
         }.trim()
-        genres = document.select("a.tgt-genre-tag").map { it.text() }
-        author = document.selectFirst("th:contains(Tác giả) + td")?.text()
-        status = parseStatus(document.selectFirst("th:contains(Tình trạng) + td")?.text())
+
+        return SManga(
+            url = manga.url,
+            title = mangaTitle,
+            memo = manga.memo,
+            thumbnailUrl = document.selectFirst(".tgt-info-thumb img")?.attr("abs:src"),
+            description = mangaDescription,
+            genres = document.select("a.tgt-genre-tag").map { it.text() },
+            author = document.selectFirst("th:contains(Tác giả) + td")?.text(),
+            status = parseStatus(document.selectFirst("th:contains(Tình trạng) + td")?.text()),
+        )
     }
 
     private fun parseStatus(status: String?) = when {
@@ -158,20 +167,20 @@ abstract class TheGioiTruyen : KeiSource() {
         val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
         return document.select(".tgt-similar-grid .tgt-card").mapNotNull { element ->
             val link = element.selectFirst("a.tgt-card-title") ?: return@mapNotNull null
-            SManga.create().apply {
-                setUrlWithoutDomain(link.absUrl("href"))
-                title = link.text()
-                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src")
-            }
+            SManga(
+                url = getUrlWithoutDomain(link.absUrl("href")),
+                title = link.text(),
+                thumbnailUrl = element.selectFirst("a.tgt-card-thumb img")?.absUrl("src"),
+            )
         }
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select("div#chapter-list a.tgt-chapter-item").map { element ->
-        SChapter.create().apply {
-            setUrlWithoutDomain(element.absUrl("href"))
-            name = element.selectFirst(".tgt-chap-name")!!.text()
-            dateUpload = element.selectFirst(".tgt-chap-date")?.text()?.let { parseDate(it) } ?: 0L
-        }
+        SChapter(
+            url = getUrlWithoutDomain(element.absUrl("href")),
+            name = element.selectFirst(".tgt-chap-name")!!.text(),
+            dateUpload = element.selectFirst(".tgt-chap-date")?.text()?.let { parseDate(it) } ?: 0L,
+        )
     }
 
     private val dateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)

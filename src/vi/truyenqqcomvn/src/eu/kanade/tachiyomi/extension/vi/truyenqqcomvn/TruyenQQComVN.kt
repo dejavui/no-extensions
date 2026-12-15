@@ -12,6 +12,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.tryParseDate
@@ -94,12 +95,12 @@ abstract class TruyenQQComVN : KeiSource() {
 
     private fun parseMangaPage(document: Document): MangasPage {
         val manga = document.select(".listing .item").map { element ->
-            SManga.create().apply {
-                val anchor = element.selectFirst("h3 a")!!
-                setUrlWithoutDomain(anchor.absUrl("href"))
-                title = anchor.text()
-                thumbnailUrl = element.selectFirst(".cover img")?.absUrl("src")
-            }
+            val anchor = element.selectFirst("h3 a")!!
+            SManga(
+                url = getUrlWithoutDomain(anchor.absUrl("href")),
+                title = anchor.text(),
+                thumbnailUrl = element.selectFirst(".cover img")?.absUrl("src"),
+            )
         }
         val hasNextPage = document.select(".pagination .btn-page").any {
             it.text().contains("»") || (it.text().toIntOrNull() ?: 0) > (document.selectFirst(".pagination .btn-page.active")?.text()?.toIntOrNull() ?: 1)
@@ -115,9 +116,7 @@ abstract class TruyenQQComVN : KeiSource() {
             ?: return null
         val path = "/$slug"
 
-        return parseMangaDetails(client.get("$baseUrl$path", Fetch.DOCUMENT).asJsoup()).apply {
-            setUrlWithoutDomain(path)
-        }
+        return parseMangaDetails(path, client.get("$baseUrl$path", Fetch.DOCUMENT).asJsoup())
     }
 
     // =========================== Manga Details ============================
@@ -130,20 +129,23 @@ abstract class TruyenQQComVN : KeiSource() {
     ): SMangaUpdate {
         client.get(getMangaUrl(manga), Fetch.DOCUMENT).use { response ->
             val document = response.asJsoup()
-            return SMangaUpdate(parseMangaDetails(document), parseChapterList(document))
+            return SMangaUpdate(parseMangaDetails(manga.url, document), parseChapterList(document))
         }
     }
 
-    private fun parseMangaDetails(document: Document): SManga = SManga.create().apply {
+    private fun parseMangaDetails(mangaUrl: String, document: Document): SManga {
         val info = document.selectFirst(".book-info")!!
 
-        title = document.selectFirst("h1[itemprop=name]")?.text()!!
-        author = info.select(".line:has(.fa-user) .result span").joinToString { it.text() }
-        genres = info.select(".line:has(.fa-folder) .result a").map { it.text() }
-        description = document.selectFirst("div[itemprop=description]")?.wholeText()?.trim()
-
-        thumbnailUrl = document.selectFirst(".poster img")?.absUrl("src")
-        status = parseStatus(info.select(".line:has(.fa-ellipsis-h) .result .label-status").text())
+        return SManga(
+            url = mangaUrl,
+            title = document.selectFirst("h1[itemprop=name]")?.text()!!,
+            thumbnailUrl = document.selectFirst(".poster img")?.absUrl("src"),
+            author = info.select(".line:has(.fa-user) .result span").joinToString { it.text() },
+            status = parseStatus(info.select(".line:has(.fa-ellipsis-h) .result .label-status").text()),
+            description = document.selectFirst("div[itemprop=description]")?.wholeText()?.trim(),
+            genres = info.select(".line:has(.fa-folder) .result a").map { it.text() },
+            initialized = true,
+        )
     }
 
     private fun parseStatus(status: String?): SManga.Status = when {
@@ -154,12 +156,12 @@ abstract class TruyenQQComVN : KeiSource() {
     }
 
     private fun parseChapterList(document: Document): List<SChapter> = document.select("#chapter-list .item").map { element ->
-        SChapter.create().apply {
-            val anchor = element.selectFirst(".item-name a")!!
-            setUrlWithoutDomain(anchor.absUrl("href"))
-            name = anchor.text()
-            dateUpload = parseRelativeDate(element.selectFirst(".item-time")?.text())
-        }
+        val anchor = element.selectFirst(".item-name a")!!
+        SChapter(
+            url = getUrlWithoutDomain(anchor.absUrl("href")),
+            name = anchor.text(),
+            dateUpload = parseRelativeDate(element.selectFirst(".item-time")?.text()),
+        )
     }
 
     private fun parseRelativeDate(date: String?): Long {

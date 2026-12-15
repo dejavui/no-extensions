@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "HentaiVN Is Real"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.NSFW
     source {
         baseUrl {

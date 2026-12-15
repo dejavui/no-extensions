@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "Cuu Truyen"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.MIXED
     source {
         lang = "vi"

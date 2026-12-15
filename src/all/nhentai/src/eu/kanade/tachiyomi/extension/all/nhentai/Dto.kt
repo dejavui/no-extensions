@@ -29,13 +29,13 @@ class GalleryItem(
 ) {
     fun toSMangaOrNull(thumbServer: String, fullTitle: Boolean): SManga? {
         val rawTitle = englishTitle ?: japaneseTitle ?: return null
-        return SManga.create().apply {
-            url = "/g/$id/"
-            title = if (fullTitle) rawTitle else rawTitle.shortenTitle()
-            thumbnailUrl = "$thumbServer/$thumbnail"
-            status = SManga.Status.COMPLETED
-            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
-        }
+        return SManga(
+            url = "/g/$id/",
+            title = if (fullTitle) rawTitle else rawTitle.shortenTitle(),
+            thumbnailUrl = "$thumbServer/$thumbnail",
+            status = SManga.Status.COMPLETED,
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE,
+        )
     }
 }
 
@@ -50,36 +50,39 @@ class Hentai(
     @SerialName("num_favorites") private val numFavorites: Long,
     @SerialName("num_pages") private val numPages: Int,
 ) {
-    fun toSManga(thumbServer: String, fullTitle: Boolean): SManga = SManga.create().apply {
+    fun toSManga(thumbServer: String, fullTitle: Boolean): SManga {
         val titles = this@Hentai.title
-        url = "/g/$id/"
-        title = if (fullTitle) {
+        val mangaTitle = if (fullTitle) {
             titles.english ?: titles.japanese ?: titles.pretty!!
         } else {
             titles.pretty ?: (titles.english ?: titles.japanese)!!.shortenTitle()
         }
-        thumbnailUrl = "$thumbServer/${thumbnail.path}"
-        status = SManga.Status.COMPLETED
-        artist = getArtists(this@Hentai)
-        author = getGroups(this@Hentai) ?: getArtists(this@Hentai)
-        description = buildString {
-            append("Full English and Japanese titles:\n")
-            append(titles.english ?: titles.japanese ?: titles.pretty ?: "", "\n")
-            append(titles.japanese ?: "", "\n\n")
-            append("Pages: ", numPages, "\n")
-            append("Favorited by: ", numFavorites, "\n")
-            append(getTagDescription(this@Hentai))
-        }
-        genres = getTags(this@Hentai).split(", ").filter(String::isNotBlank)
-        updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE
+        return SManga(
+            url = "/g/$id/",
+            title = mangaTitle,
+            thumbnailUrl = "$thumbServer/${thumbnail.path}",
+            artist = getArtists(this@Hentai),
+            author = getGroups(this@Hentai) ?: getArtists(this@Hentai),
+            status = SManga.Status.COMPLETED,
+            description = buildString {
+                append("Full English and Japanese titles:\n")
+                append(titles.english ?: titles.japanese ?: titles.pretty ?: "", "\n")
+                append(titles.japanese ?: "", "\n\n")
+                append("Pages: ", numPages, "\n")
+                append("Favorited by: ", numFavorites, "\n")
+                append(getTagDescription(this@Hentai))
+            },
+            genres = getTags(this@Hentai).split(", ").filter(String::isNotBlank),
+            updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE,
+        )
     }
 
-    fun toSChapter(): SChapter = SChapter.create().apply {
-        name = "Chapter"
-        scanlators = this@Hentai.tags.filter { it.type == "group" }.map { it.name }
-        dateUpload = uploadDate * 1000
-        url = "/g/$id/"
-    }
+    fun toSChapter(): SChapter = SChapter(
+        url = "/g/$id/",
+        name = "Chapter",
+        scanlators = this@Hentai.tags.filter { it.type == "group" }.map { it.name },
+        dateUpload = uploadDate * 1000,
+    )
 }
 
 @Serializable

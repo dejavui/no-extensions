@@ -104,7 +104,7 @@ abstract class FantasticDreamers : KeiSource() {
     override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).use { response ->
         val document = response.asJsoup()
         document.select(".check-box img").mapIndexed { index, element ->
-            Page(index, imageUrl = element.attr("abs:src"))
+            Page(index, imageUrl = element.absUrl("src"))
         }
     }
 
