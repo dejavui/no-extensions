@@ -174,7 +174,7 @@ abstract class Bfang : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT).asJsoup()
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga),
             chapters = if (fetchChapters) fetchChapterList(document) else chapters,
@@ -253,7 +253,7 @@ abstract class Bfang : KeiSource() {
     // ============================== Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val chapterUrl = getChapterUrl(chapter)
+        val chapterUrl = "$baseUrl${chapter.url}"
         var document = client.get(chapterUrl, Fetch.DOCUMENT).asJsoup()
 
         if (isCommentLocked(document)) {
@@ -443,7 +443,7 @@ abstract class Bfang : KeiSource() {
     override val supportsRelatedMangas get() = true
 
     override suspend fun getRelatedMangaList(manga: SManga): List<SManga> {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT).asJsoup()
         return listOf("manga-related-author-title", "manga-related-similar-title")
             .flatMap { sectionId ->
                 document.selectFirst("section[aria-labelledby=$sectionId]")
