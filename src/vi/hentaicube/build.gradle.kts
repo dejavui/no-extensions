@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "HentaiCB"
-    versionCode = 42
+    versionCode = 43
     contentWarning = ContentWarning.NSFW
     theme = "madara"
 

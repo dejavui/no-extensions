@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "Comick (Unoriginal)"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.MIXED
     listOf(
         "all", "en", "ru", "vi", "fr", "pl", "id", "tr", "it", "es", "uk",
