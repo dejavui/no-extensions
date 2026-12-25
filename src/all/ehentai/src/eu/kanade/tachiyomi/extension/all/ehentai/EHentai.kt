@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -21,6 +22,10 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -33,6 +38,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicLong
 
@@ -63,11 +69,14 @@ abstract class EHentai :
     }
 
     private val preferences: SharedPreferences by getPreferencesLazy()
-    private val memberId get() = getMemberIdPref()
-    private val passHash get() = getPassHashPref()
-    private val igneous get() = getIgneousPref()
-    private val forceEh get() = getForceEhPref()
 
+    private val memberId: String get() = getMemberIdPref()
+    private val passHash: String get() = getPassHashPref()
+    private val forceEh: Boolean get() = getForceEhPref()
+
+    private var displayFullTitle: Boolean = preferences.getString(TITLE_PREF, "full") == "full"
+
+    // The site itself changes with the login state: exhentai.org when member cookies are set, e-hentai.org otherwise.
     override val baseUrl: String
         get() = when {
             System.getenv("CI") == "true" -> "https://e-hentai.org"
@@ -75,16 +84,21 @@ abstract class EHentai :
             else -> "https://e-hentai.org"
         }
 
+    // Listings are paged with a "next" cursor (last gallery id of the previous page), not page numbers.
+    // Cursors are kept per listing url and page, so interleaved listings and searches can't overwrite each other.
+    // The cache is bounded, so a cursor can be evicted: loadListing rebuilds it instead of ending the listing.
     private class Cursor(val requestId: Long, val value: String)
+
     private val nextCursors = object : LinkedHashMap<String, Cursor>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cursor>): Boolean = size > MAX_CURSORS
     }
 
+    // Ordered by when a listing request was sent, so a slow older response can't replace a newer cursor
     private val listingRequestCounter = AtomicLong()
 
     private fun cursorKey(listingUrl: String, page: Int) = "$listingUrl#$page"
 
-    private fun isLangNatural(): Boolean = lang !in listOf("all", "none", "other")
+    private fun isLangNatural(): Boolean = lang !in listOf("none", "other")
 
     override suspend fun getPopularMangaList(page: Int): MangasPage = if (isLangNatural()) {
         loadListing("$baseUrl/?f_search=${languageTag()}&f_srdd=5&f_sr=on", page)
@@ -92,12 +106,15 @@ abstract class EHentai :
         getLatestMangaList(page)
     }
 
-    override suspend fun getLatestMangaList(page: Int): MangasPage = loadListing(baseUrl, page)
+    override suspend fun getLatestMangaList(page: Int): MangasPage = if (isLangNatural()) {
+        loadListing("$baseUrl/?f_search=${languageTag()}", page)
+    } else {
+        loadListing(baseUrl, page)
+    }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         if (query.startsWith(PREFIX_ID_SEARCH)) {
-            val idAndToken = query.removePrefix(PREFIX_ID_SEARCH)
-            return MangasPage(listOf(fetchGallery(idAndToken)), false)
+            return MangasPage(listOf(fetchGallery(query.removePrefix(PREFIX_ID_SEARCH))), false)
         }
 
         val enforceLanguageFilter = filters.firstInstanceOrNull<EnforceLanguageFilter>()?.state == true
@@ -106,7 +123,6 @@ abstract class EHentai :
             query.isBlank() -> languageTag(enforceLanguageFilter)
             else -> languageTag(enforceLanguageFilter).let { if (it.isNotEmpty()) "$query,$it" else query }
         }
-
         filters.filterIsInstance<TextFilter>().forEach { filter ->
             if (filter.state.isNotEmpty()) {
                 val splitted = filter.state.split(",").filter(String::isNotBlank)
@@ -122,27 +138,19 @@ abstract class EHentai :
                 }
             }
         }
-
         val baseSearchUrl = "$baseUrl$QUERY_PREFIX&f_search=${
             withContext(Dispatchers.IO) {
                 URLEncoder.encode(modifiedQuery, "UTF-8")
             }
         }"
         val uri = Uri.parse(baseSearchUrl).buildUpon()
-
-        filters.firstInstanceOrNull<GenreGroup>()?.state?.let { options ->
-            if (options.none { it.state }) {
-                options.forEach { it.state = true }
+        // The site returns nothing when no genre is selected, so select them all
+        filters.firstInstanceOrNull<GenreGroup>()?.state?.let {
+            if (it.none(GenreOption::state)) {
+                for (i in it) {
+                    i.state = true
+                }
             }
-        }
-
-        val favorites = filters.firstInstanceOrNull<Favorites>()?.state == true
-        val watched = filters.firstInstanceOrNull<Watched>()?.state == true
-
-        if (favorites) {
-            uri.appendPath("favorites.php")
-        } else if (watched) {
-            uri.appendPath("watched")
         }
 
         filters.forEach {
@@ -162,7 +170,32 @@ abstract class EHentai :
 
     private suspend fun fetchGallery(idAndToken: String): SManga = Parser.parseDetails(client.get("$baseUrl/g/$idAndToken", Fetch.DOCUMENT))
 
+    override val supportsRelatedMangas = true
+
+    // The site has no related list: other versions of the gallery first, then galleries by its artists or groups
+    override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = coroutineScope {
+        val doc = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val info = Parser.parseRelatedInfo(doc, ::formatTitle)
+
+        val parent = info.parentUrl?.let { async { Parser.parseDetails(client.get(it, Fetch.DOCUMENT)) } }
+        // ~ ORs the terms, so a gallery by any one of them matches
+        val sameCreators = async {
+            if (info.creatorTerms.isEmpty()) return@async emptyList()
+            val query = if (info.creatorTerms.size == 1) info.creatorTerms.single() else info.creatorTerms.joinToString(" ") { "~$it" }
+            getSearchMangaList(1, query, FilterList()).mangas
+        }
+
+        buildList {
+            addAll(listOfNotNull(parent?.await()))
+            addAll(info.newerVersions)
+            addAll(sameCreators.await())
+        }
+            .distinctBy { it.url }
+            .filterNot { it.url == manga.url }
+    }
+
     private suspend fun loadListing(listingUrl: String, page: Int, useFrom: Boolean = false): MangasPage {
+        // Resume from the nearest page whose cursor is still cached, or from the first page if none is
         var current = 1
         var cursor: String? = null
         for (candidate in page downTo 2) {
@@ -206,10 +239,7 @@ abstract class EHentai :
         return result
     }
 
-    private fun addParam(url: String, param: String, value: String) = Uri.parse(url)
-        .buildUpon()
-        .appendQueryParameter(param, value)
-        .toString()
+    private fun languageTag(enforceLanguageFilter: Boolean = false): String = if (enforceLanguageFilter || getEnforceLanguagePref()) "language:$ehLang" else ""
 
     override suspend fun getMangaUpdate(
         manga: SManga,
@@ -217,15 +247,47 @@ abstract class EHentai :
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val updatedManga = if (fetchDetails) Parser.parseDetails(client.get(getMangaUrl(manga), Fetch.DOCUMENT), manga.url) else manga
-        val updatedChapters = if (fetchChapters) {
-            listOf(
-                SChapter(url = manga.url, name = "Chapter", number = 1.0),
-            )
-        } else {
-            chapters
+        val showVersions = fetchChapters && getShowVersionsPref()
+        val docMutex = Mutex()
+        var cachedDoc: Document? = null
+        suspend fun fetchInitialDoc(): Document = docMutex.withLock {
+            cachedDoc ?: client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup().also { cachedDoc = it }
         }
-        return SMangaUpdate(updatedManga, updatedChapters)
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails) {
+                    val doc = fetchInitialDoc()
+                    val galleryPath = doc.location().toHttpUrlOrNull()?.encodedPath ?: manga.url
+                    Parser.parseDetails(doc, galleryPath, manga.url)
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                when {
+                    !fetchChapters -> chapters
+                    showVersions -> fetchVersionChapters(manga.url, fetchInitialDoc())
+                    else -> listOf(SChapter(url = manga.url, name = "Chapter", number = 1.0))
+                }
+            },
+        )
+    }
+
+    // Walks Parent links to the root gallery and lists #gnd newer versions as chapters (matching Komikku/SY)
+    private suspend fun fetchVersionChapters(startUrl: String, startDoc: Document): List<SChapter> {
+        var currentUrl = startUrl
+        var doc = startDoc
+        val visited = mutableSetOf(ExGalleryMetadata.galleryId(startUrl))
+
+        while (true) {
+            val parentLink = Parser.parseParentHref(doc) ?: break
+            val parentId = ExGalleryMetadata.galleryId(parentLink)
+            if (!visited.add(parentId)) break
+            currentUrl = ExGalleryMetadata.normalizeUrl(parentLink)
+            doc = client.get("$baseUrl$currentUrl", Fetch.DOCUMENT).asJsoup()
+        }
+
+        return Parser.parseVersionChapters(doc, currentUrl)
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -236,7 +298,6 @@ abstract class EHentai :
             val hrefs = Parser.parseChapterPage(doc)
 
             hrefs.firstOrNull { "/mpv/" in it }?.let { return getMpvPages(it) }
-
             pageUrls += hrefs
             next = Parser.nextPageUrl(doc)
         }
@@ -247,12 +308,10 @@ abstract class EHentai :
         val scripts = client.get(mpvHref.substringBefore('#'), Fetch.DOCUMENT).asJsoup()
             .select("script")
             .joinToString("\n") { it.data() }
-
         val gid = GID_REGEX.find(scripts)?.groupValues?.get(1)
             ?: throw Exception("Could not find gallery id on MPV page")
         val imageList = IMAGE_LIST_REGEX.find(scripts)?.groupValues?.get(1)
             ?: throw Exception("Could not find image list on MPV page")
-
         return imageList.parseAs<List<MpvImageDto>>().mapIndexed { index, image ->
             Page(index, url = "$baseUrl/s/${image.key}/$gid-${index + 1}")
         }
@@ -260,7 +319,7 @@ abstract class EHentai :
 
     override suspend fun getImageUrl(page: Page): String = Parser.parseImageUrl(client.get(page.url, Fetch.DOCUMENT), getOriginalImagePref(), true)
 
-    private fun languageTag(enforceLanguageFilter: Boolean = false): String = if (isLangNatural() && (enforceLanguageFilter || getEnforceLanguagePref())) "language:$ehLang" else ""
+    override fun getFilterList(data: JsonElement?) = getFilters(getEnforceLanguagePref())
 
     private val languageMappings = listOf(
         Pair("japanese", listOf("0", "1024", "2048")),
@@ -282,52 +341,77 @@ abstract class EHentai :
         Pair("other", listOf("255", "1279", "2303")),
     )
 
-    private val cookieHeader by lazy {
-        val excludedLanguages = if (isLangNatural()) {
-            languageMappings.filter { it.first != ehLang }
-                .flatMap { it.second }
-                .joinToString("x")
-        } else {
-            ""
-        }
+    private fun buildUConfig(requestUrl: HttpUrl): String {
+        // "prn_n" hides the "popular right now" pane we can't parse.
+        // Existing WebView uconfig flags (e.g. account filters) are preserved when present.
+        val existingTokens = network.client.cookieJar.loadForRequest(requestUrl)
+            .firstOrNull { it.name == "uconfig" }
+            ?.value
+            ?.split('-')
+            ?.filter { it.isNotBlank() && !it.startsWith("prn_") }
+            .orEmpty()
 
-        listOf(
-            "uconfig" to if (excludedLanguages.isNotEmpty()) "prn_n-xl_$excludedLanguages" else "prn_n",
-            "inline_set" to "dm_l",
-            "nw" to "1",
-            "ipb_member_id" to memberId,
-            "ipb_pass_hash" to passHash,
-            "igneous" to igneous,
-        ).filter { it.second.isNotEmpty() }
-            .joinToString("; ") { "${it.first}=${it.second}" }
+        val hasExcludedLangs = existingTokens.any { it.startsWith("xl_") }
+        val excludedLanguages = languageMappings.filter { it.first != ehLang }
+            .flatMap { it.second }
+            .joinToString("x")
+
+        return buildList {
+            addAll(existingTokens)
+            add("prn_n")
+            if (!hasExcludedLangs) {
+                add("xl_$excludedLanguages")
+            }
+        }.joinToString("-")
     }
+
+    private fun buildCookieHeader(requestUrl: HttpUrl): String = listOf(
+        "uconfig" to buildUConfig(requestUrl),
+        // Bypass "Offensive For Everyone" content warning
+        "nw" to "1",
+        "ipb_member_id" to getCookieValueForRequest(requestUrl, MEMBER_ID_PREF_TITLE, MEMBER_ID_PREF_DEFAULT_VALUE, MEMBER_ID_PREF_KEY),
+        "ipb_pass_hash" to getCookieValueForRequest(requestUrl, PASS_HASH_PREF_TITLE, PASS_HASH_PREF_DEFAULT_VALUE, PASS_HASH_PREF_KEY),
+        "ipb_session_id" to getCookieValueForRequest(requestUrl, SESSION_ID_PREF_TITLE, SESSION_ID_PREF_DEFAULT_VALUE, SESSION_ID_PREF_KEY),
+        "sk" to getCookieValueForRequest(requestUrl, SK_PREF_TITLE, SK_PREF_DEFAULT_VALUE, SK_PREF_KEY),
+        "igneous" to getCookieValueForRequest(requestUrl, IGNEOUS_PREF_TITLE, IGNEOUS_PREF_DEFAULT_VALUE, IGNEOUS_PREF_KEY),
+    ).filter { it.second.isNotEmpty() }
+        .joinToString("; ") { "${it.first}=${it.second}" }
+
+    private fun formatTitle(title: String): String = if (displayFullTitle) title else title.shortenTitle()
+
+    private fun String.shortenTitle(): String = replace(SHORTEN_TITLE_REGEX, "").trim().ifEmpty { this }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = cookieJar(CookieJar.NO_COOKIES)
         .addInterceptor { chain -> proceedWithImageFallback(chain) }
         .addInterceptor { chain -> proceedWithSiteCookies(chain) }
 
+    // A plain header rather than addCookie, which would also write these into the WebView cookie store and
+    // replace a newer WebView login, and the user's own uconfig there, with this source's values
     private fun proceedWithSiteCookies(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val host = baseUrl.toHttpUrl().host
         if (request.url.host != host && !request.url.host.endsWith(".$host")) return chain.proceed(request)
-        return chain.proceed(request.newBuilder().header("Cookie", cookieHeader).build())
+        return chain.proceed(request.newBuilder().header("Cookie", buildCookieHeader(request.url)).build())
     }
 
+    // Image urls carry the backup page url as a fragment: if the image fails to load, resolve a fresh one from it
     private fun proceedWithImageFallback(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val result = runCatching { chain.proceed(request) }
         val bakUrl = request.url.fragment ?: return result.getOrThrow()
 
         val response = result.getOrNull()
-        val isUsableImage = response?.isSuccessful == true && runCatching { response.hasValidImageHeader() }.getOrDefault(false)
+        val isUsableImage = response?.isSuccessful == true &&
+            runCatching { response.hasValidImageHeader() }.getOrDefault(false)
         if (isUsableImage) return result.getOrThrow()
 
         val bakHttpUrl = bakUrl.toHttpUrlOrNull()
         val sourceHost = baseUrl.toHttpUrl().host
-        if (bakHttpUrl == null || !(bakHttpUrl.host == sourceHost || bakHttpUrl.host.endsWith(".$sourceHost"))) {
+        if (bakHttpUrl == null ||
+            !(bakHttpUrl.host == sourceHost || bakHttpUrl.host.endsWith(".$sourceHost"))
+        ) {
             return result.getOrThrow()
         }
-
         response?.close()
         val bakRequest = Request.Builder().url(bakHttpUrl).headers(headers).build()
         val newImageUrl = try {
@@ -336,7 +420,6 @@ abstract class EHentai :
             result.exceptionOrNull()?.let { throw it }
             throw java.io.IOException("Image fallback failed (HTTP ${response?.code})", e)
         }
-
         return chain.proceed(request.newBuilder().url(newImageUrl).build())
     }
 
@@ -349,7 +432,10 @@ abstract class EHentai :
 
     private fun ByteArray.startsWith(signature: ByteArray, offset: Int = 0): Boolean = size >= offset + signature.size && signature.indices.all { this[offset + it] == signature[it] }
 
-    override fun getFilterList(data: JsonElement?) = getFilters(isLangNatural(), getEnforceLanguagePref())
+    private fun addParam(url: String, param: String, value: String) = Uri.parse(url)
+        .buildUpon()
+        .appendQueryParameter(param, value)
+        .toString()
 
     @Serializable
     class MpvImageDto(
@@ -359,12 +445,13 @@ abstract class EHentai :
     companion object {
         const val QUERY_PREFIX = "?f_apply=Apply+Filter"
         const val PREFIX_ID_SEARCH = "id:"
-
         private val FORUMS_URL = "https://forums.e-hentai.org".toHttpUrl()
 
         private const val MAX_CURSORS = 100
+
         private val GID_REGEX = Regex("""var\s+gid\s*=\s*(\d+)""")
-        private val IMAGE_LIST_REGEX = Regex("""var\s+imagelist\s*=\s*(\[.*?]);""", RegexOption.DOT_MATCHES_ALL)
+        private val IMAGE_LIST_REGEX = Regex("""var\s+imagelist\s*=\s*(\[.*?\]);""", RegexOption.DOT_MATCHES_ALL)
+        private val SHORTEN_TITLE_REGEX = Regex("""(\[[^]]*]|[({][^)}]*[)}])""")
 
         private const val IMAGE_HEADER_SIZE = 12L
         private val IMAGE_SIGNATURES = listOf(
@@ -372,13 +459,17 @@ abstract class EHentai :
             byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
             "GIF87a".encodeToByteArray(),
             "GIF89a".encodeToByteArray(),
+            // JPEG XL codestream and container
             byteArrayOf(0xFF.toByte(), 0x0A),
             byteArrayOf(0, 0, 0, 0x0C, 0x4A, 0x58, 0x4C, 0x20, 0x0D, 0x0A, 0x87.toByte(), 0x0A),
         )
         private val RIFF_SIGNATURE = "RIFF".encodeToByteArray()
         private val WEBP_SIGNATURE = "WEBP".encodeToByteArray()
+
+        // ISO-BMFF box type, as in AVIF/HEIF
         private val FTYP_SIGNATURE = "ftyp".encodeToByteArray()
 
+        // Preferences vals
         private const val ENFORCE_LANGUAGE_PREF_KEY = "ENFORCE_LANGUAGE"
         private const val ENFORCE_LANGUAGE_PREF_TITLE = "Enforce Language"
         private const val ENFORCE_LANGUAGE_PREF_SUMMARY = "If checked, forces browsing of manga matching a language tag"
@@ -404,11 +495,30 @@ abstract class EHentai :
         private const val IGNEOUS_PREF_SUMMARY = "igneous value override"
         private const val IGNEOUS_PREF_DEFAULT_VALUE = ""
 
+        private const val SK_PREF_KEY = "SK"
+        private const val SK_PREF_TITLE = "sk"
+        private const val SK_PREF_SUMMARY = "sk cookie value (used for MyTags and favorites)"
+        private const val SK_PREF_DEFAULT_VALUE = ""
+
+        private const val SESSION_ID_PREF_KEY = "IPB_SESSION_ID"
+        private const val SESSION_ID_PREF_TITLE = "ipb_session_id"
+        private const val SESSION_ID_PREF_SUMMARY = "ipb_session_id cookie value"
+        private const val SESSION_ID_PREF_DEFAULT_VALUE = ""
+
+        private const val TITLE_PREF = "Display manga title as:"
+
+        private const val SHOW_VERSIONS_PREF_KEY = "SHOW_VERSIONS"
+        private const val SHOW_VERSIONS_PREF_TITLE = "Show gallery versions as chapters"
+        private const val SHOW_VERSIONS_PREF_SUMMARY = "Load newer gallery versions as separate chapters (for apps without built-in E-Hentai support)"
+        private const val SHOW_VERSIONS_PREF_DEFAULT_VALUE = false
+
         private const val FORCE_EH = "FORCE_EH"
         private const val FORCE_EH_TITLE = "Force e-hentai"
         private const val FORCE_EH_SUMMARY = "Force e-hentai to avoid content on exhentai"
         private const val FORCE_EH_DEFAULT_VALUE = true
     }
+
+    // Preferences
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         val forceEhPref = CheckBoxPreference(screen.context).apply {
@@ -418,15 +528,11 @@ abstract class EHentai :
             setDefaultValue(FORCE_EH_DEFAULT_VALUE)
         }
 
-        val enforceLanguagePref = if (isLangNatural()) {
-            CheckBoxPreference(screen.context).apply {
-                key = "${ENFORCE_LANGUAGE_PREF_KEY}_$lang"
-                title = ENFORCE_LANGUAGE_PREF_TITLE
-                summary = ENFORCE_LANGUAGE_PREF_SUMMARY
-                setDefaultValue(ENFORCE_LANGUAGE_PREF_DEFAULT_VALUE)
-            }
-        } else {
-            null
+        val enforceLanguagePref = CheckBoxPreference(screen.context).apply {
+            key = "${ENFORCE_LANGUAGE_PREF_KEY}_$lang"
+            title = ENFORCE_LANGUAGE_PREF_TITLE
+            summary = ENFORCE_LANGUAGE_PREF_SUMMARY
+            setDefaultValue(ENFORCE_LANGUAGE_PREF_DEFAULT_VALUE)
         }
 
         val originalImagePref = CheckBoxPreference(screen.context).apply {
@@ -440,6 +546,7 @@ abstract class EHentai :
             key = MEMBER_ID_PREF_KEY
             title = MEMBER_ID_PREF_TITLE
             summary = MEMBER_ID_PREF_SUMMARY
+
             setDefaultValue(MEMBER_ID_PREF_DEFAULT_VALUE)
         }
 
@@ -447,6 +554,7 @@ abstract class EHentai :
             key = PASS_HASH_PREF_KEY
             title = PASS_HASH_PREF_TITLE
             summary = PASS_HASH_PREF_SUMMARY
+
             setDefaultValue(PASS_HASH_PREF_DEFAULT_VALUE)
         }
 
@@ -454,23 +562,80 @@ abstract class EHentai :
             key = IGNEOUS_PREF_KEY
             title = IGNEOUS_PREF_TITLE
             summary = IGNEOUS_PREF_SUMMARY
+
             setDefaultValue(IGNEOUS_PREF_DEFAULT_VALUE)
+        }
+
+        val skPref = EditTextPreference(screen.context).apply {
+            key = SK_PREF_KEY
+            title = SK_PREF_TITLE
+            summary = SK_PREF_SUMMARY
+
+            setDefaultValue(SK_PREF_DEFAULT_VALUE)
+        }
+
+        val sessionIdPref = EditTextPreference(screen.context).apply {
+            key = SESSION_ID_PREF_KEY
+            title = SESSION_ID_PREF_TITLE
+            summary = SESSION_ID_PREF_SUMMARY
+
+            setDefaultValue(SESSION_ID_PREF_DEFAULT_VALUE)
+        }
+
+        val titlePref = ListPreference(screen.context).apply {
+            key = TITLE_PREF
+            title = TITLE_PREF
+            entries = arrayOf("Full Title", "Short Title")
+            entryValues = arrayOf("full", "short")
+            summary = "%s"
+            setDefaultValue("full")
+
+            setOnPreferenceChangeListener { _, newValue ->
+                displayFullTitle = newValue == "full"
+                true
+            }
+        }
+
+        val showVersionsPref = CheckBoxPreference(screen.context).apply {
+            key = SHOW_VERSIONS_PREF_KEY
+            title = SHOW_VERSIONS_PREF_TITLE
+            summary = SHOW_VERSIONS_PREF_SUMMARY
+            setDefaultValue(SHOW_VERSIONS_PREF_DEFAULT_VALUE)
         }
 
         screen.addPreference(forceEhPref)
         screen.addPreference(memberIdPref)
         screen.addPreference(passHashPref)
+        screen.addPreference(sessionIdPref)
+        screen.addPreference(skPref)
         screen.addPreference(igneousPref)
+        screen.addPreference(titlePref)
+        screen.addPreference(showVersionsPref)
         screen.addPreference(originalImagePref)
-        enforceLanguagePref?.let { screen.addPreference(it) }
+        screen.addPreference(enforceLanguagePref)
     }
 
-    private fun getEnforceLanguagePref(): Boolean = if (isLangNatural()) preferences.getBoolean("${ENFORCE_LANGUAGE_PREF_KEY}_$lang", ENFORCE_LANGUAGE_PREF_DEFAULT_VALUE) else false
+    private fun getEnforceLanguagePref(): Boolean = preferences.getBoolean("${ENFORCE_LANGUAGE_PREF_KEY}_$lang", ENFORCE_LANGUAGE_PREF_DEFAULT_VALUE)
 
     private fun getOriginalImagePref(): Boolean = preferences.getBoolean("${ORIGINAL_IMAGE_PREF_KEY}_$lang", ORIGINAL_IMAGE_PREF_DEFAULT_VALUE)
 
+    private fun getShowVersionsPref(): Boolean = preferences.getBoolean(SHOW_VERSIONS_PREF_KEY, SHOW_VERSIONS_PREF_DEFAULT_VALUE)
+
     private fun getCookieValue(cookieTitle: String, defaultValue: String, prefKey: String): String {
+        // The app's cookie jar holds the WebView login; this source's own client sends no cookie jar.
+        // Query FORUMS_URL here because baseUrl itself depends on memberId/passHash.
         val value = network.client.cookieJar.loadForRequest(FORUMS_URL)
+            .firstOrNull { it.name == cookieTitle }
+            ?.value
+
+        return value ?: preferences.getString(prefKey, defaultValue) ?: defaultValue
+    }
+
+    private fun getCookieValueForRequest(requestUrl: HttpUrl, cookieTitle: String, defaultValue: String, prefKey: String): String {
+        val value = (
+            network.client.cookieJar.loadForRequest(requestUrl) +
+                network.client.cookieJar.loadForRequest(FORUMS_URL)
+            )
             .firstOrNull { it.name == cookieTitle }
             ?.value
 
@@ -480,8 +645,6 @@ abstract class EHentai :
     private fun getPassHashPref(): String = getCookieValue(PASS_HASH_PREF_TITLE, PASS_HASH_PREF_DEFAULT_VALUE, PASS_HASH_PREF_KEY)
 
     private fun getMemberIdPref(): String = getCookieValue(MEMBER_ID_PREF_TITLE, MEMBER_ID_PREF_DEFAULT_VALUE, MEMBER_ID_PREF_KEY)
-
-    private fun getIgneousPref(): String = getCookieValue(IGNEOUS_PREF_TITLE, IGNEOUS_PREF_DEFAULT_VALUE, IGNEOUS_PREF_KEY)
 
     private fun getForceEhPref(): Boolean = preferences.getBoolean(FORCE_EH, FORCE_EH_DEFAULT_VALUE)
 }

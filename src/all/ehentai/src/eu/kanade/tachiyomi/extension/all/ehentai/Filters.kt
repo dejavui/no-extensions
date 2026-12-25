@@ -2,20 +2,27 @@ package eu.kanade.tachiyomi.extension.all.ehentai
 
 import android.net.Uri
 import eu.kanade.tachiyomi.source.model.Filter
-import eu.kanade.tachiyomi.source.model.Filter.CheckBox
 import eu.kanade.tachiyomi.source.model.FilterList
 
-/**
- * Uri filter
- */
-interface UriFilter {
+internal fun getFilters(enforceLanguage: Boolean) = FilterList(
+    EnforceLanguageFilter(enforceLanguage),
+    Favorites(),
+    Watched(),
+    GenreGroup(),
+    Filter.Header("Separate tags with commas (,)"),
+    Filter.Header("Prepend with dash (-) to exclude"),
+    Filter.Header("Use 'Female Tags' or 'Male Tags' for specific categories. 'Tags' searches all categories."),
+    TextFilter("Tags", "tag"),
+    TextFilter("Female Tags", "female"),
+    TextFilter("Male Tags", "male"),
+    AdvancedGroup(),
+)
+
+internal interface UriFilter {
     fun addToUri(builder: Uri.Builder)
 }
 
-/**
- * UriGroup
- */
-open class UriGroup<V>(name: String, state: List<V>) :
+internal open class UriGroup<V>(name: String, state: List<V>) :
     Filter.Group<V>(name, state),
     UriFilter {
     override fun addToUri(builder: Uri.Builder) {
@@ -25,19 +32,37 @@ open class UriGroup<V>(name: String, state: List<V>) :
     }
 }
 
-class Watched : CheckBox("Watched List")
+internal open class TextFilter(name: String, val type: String, val specific: String = "") : Filter.Text(name)
 
-class Favorites : CheckBox("Favorites")
+internal class Watched :
+    Filter.CheckBox("Watched List"),
+    UriFilter {
+    override fun addToUri(builder: Uri.Builder) {
+        if (state) {
+            builder.appendPath("watched")
+        }
+    }
+}
 
-class GenreOption(name: String, private val genreId: String) :
-    CheckBox(name, false),
+internal class Favorites :
+    Filter.CheckBox("Favorites"),
+    UriFilter {
+    override fun addToUri(builder: Uri.Builder) {
+        if (state) {
+            builder.appendPath("favorites.php")
+        }
+    }
+}
+
+internal class GenreOption(name: String, private val genreId: String) :
+    Filter.CheckBox(name, false),
     UriFilter {
     override fun addToUri(builder: Uri.Builder) {
         builder.appendQueryParameter("f_$genreId", if (state) "1" else "0")
     }
 }
 
-class GenreGroup :
+internal class GenreGroup :
     UriGroup<GenreOption>(
         "Genres",
         listOf(
@@ -54,8 +79,8 @@ class GenreGroup :
         ),
     )
 
-class AdvancedOption(name: String, private val param: String, defValue: Boolean = false) :
-    CheckBox(name, defValue),
+internal class AdvancedOption(name: String, private val param: String, defValue: Boolean = false) :
+    Filter.CheckBox(name, defValue),
     UriFilter {
     override fun addToUri(builder: Uri.Builder) {
         if (state) {
@@ -64,7 +89,7 @@ class AdvancedOption(name: String, private val param: String, defValue: Boolean 
     }
 }
 
-open class PageOption(name: String, private val queryKey: String) :
+internal open class PageOption(name: String, private val queryKey: String) :
     Filter.Text(name),
     UriFilter {
     override fun addToUri(builder: Uri.Builder) {
@@ -78,10 +103,10 @@ open class PageOption(name: String, private val queryKey: String) :
     }
 }
 
-class MinPagesOption : PageOption("Minimum Pages", "f_spf")
-class MaxPagesOption : PageOption("Maximum Pages", "f_spt")
+internal class MinPagesOption : PageOption("Minimum Pages", "f_spf")
+internal class MaxPagesOption : PageOption("Maximum Pages", "f_spt")
 
-class RatingOption :
+internal class RatingOption :
     Filter.Select<String>(
         "Minimum Rating",
         arrayOf(
@@ -101,8 +126,8 @@ class RatingOption :
     }
 }
 
-// Explicit type arg for listOf() to workaround this: KT-16570
-class AdvancedGroup :
+// Explicit type arg for listOf() to work around this: KT-16570
+internal class AdvancedGroup :
     UriGroup<Filter<*>>(
         "Advanced Options",
         listOf(
@@ -120,24 +145,4 @@ class AdvancedGroup :
         ),
     )
 
-class EnforceLanguageFilter(default: Boolean) : CheckBox("Enforce language", default)
-
-internal open class TextFilter(name: String, val type: String, val specific: String = "") : Filter.Text(name)
-
-fun getFilters(isLangNatural: Boolean, isEnforceLanguage: Boolean) = FilterList(
-    buildList {
-        if (isLangNatural) {
-            add(EnforceLanguageFilter(isEnforceLanguage))
-        }
-        add(Favorites())
-        add(Watched())
-        add(GenreGroup())
-        add(Filter.Header("Separate tags with commas (,)"))
-        add(Filter.Header("Prepend with dash (-) to exclude"))
-        add(Filter.Header("Use 'Female Tags' or 'Male Tags' for specific categories. 'Tags' searches all categories."))
-        add(TextFilter("Tags", "tag"))
-        add(TextFilter("Female Tags", "female"))
-        add(TextFilter("Male Tags", "male"))
-        add(AdvancedGroup())
-    },
-)
+internal class EnforceLanguageFilter(default: Boolean) : Filter.CheckBox("Enforce language", default)

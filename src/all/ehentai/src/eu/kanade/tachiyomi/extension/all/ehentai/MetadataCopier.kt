@@ -3,6 +3,8 @@ package eu.kanade.tachiyomi.extension.all.ehentai
 import keiyoushi.source.model.SManga
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private const val EH_ARTIST_NAMESPACE = "artist"
 private const val EH_AUTHOR_NAMESPACE = "author"
@@ -12,6 +14,8 @@ private val ONGOING_SUFFIX = arrayOf(
     "(ongoing)",
     "{ongoing}",
 )
+
+val EX_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
 fun ExGalleryMetadata.copyTo(manga: SManga) {
     url?.let { manga.url = it }
@@ -27,6 +31,7 @@ fun ExGalleryMetadata.copyTo(manga: SManga) {
     tags[EH_AUTHOR_NAMESPACE]?.let {
         if (it.isNotEmpty()) manga.author = it.joinToString(transform = Tag::name)
     }
+
     // Build genre from all tag namespaces
     // Format: "namespace:tagname" so each chip is distinct and clickable as a valid EH search query.
     val tagGenres = tags
@@ -37,41 +42,30 @@ fun ExGalleryMetadata.copyTo(manga: SManga) {
 
     manga.genres = tagGenres
 
-    // Try to automatically identify if it is ongoing
+    // Try to automatically identify if it is ongoing, we try not to be too lenient here to avoid making mistakes
+    // We default to completed
     manga.status = SManga.Status.COMPLETED
     title?.let { t ->
-        if (ONGOING_SUFFIX.any { t.endsWith(it, ignoreCase = true) }) {
+        if (ONGOING_SUFFIX.any {
+                t.endsWith(it, ignoreCase = true)
+            }
+        ) {
             manga.status = SManga.Status.ONGOING
         }
     }
 
-    // Build description
-    val titleDesc = buildString {
-        title?.let { append("Title: $it\n") }
-        altTitle?.let { append("Alternate Title: $it\n") }
-    }
-
-    val detailsDesc = buildString {
-        uploader?.let { append("Uploader: $it\n") }
-        datePosted?.let { append("Posted: ${EX_DATE_FORMATTER.withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(it))}\n") }
-        visible?.let { append("Visible: $it\n") }
-        category?.let { append("Category: $it\n") }
-        language?.let {
-            append("Language: $it")
-            if (translated == true) append(" TR")
-            append("\n")
-        }
-        size?.let { append("File Size: ${humanReadableByteCount(it, true)}\n") }
-        this@copyTo.length?.let { append("Length: $it pages\n") }
-        favorites?.let { append("Favorited: $it times\n") }
-        averageRating?.let {
-            append("Rating: $it")
-            ratingCount?.let { count -> append(" ($count)") }
-            append("\n")
-        }
-    }
-
-    manga.description = listOf(titleDesc, detailsDesc)
-        .filter(String::isNotBlank)
-        .joinToString(separator = "\n")
+    manga.altTitles = listOfNotNull(title, altTitle)
+    manga.rating = SManga.Rating.of(averageRating, max = 5, votes = ratingCount)
+    manga.stats = SManga.Stats(followers = favorites?.toLong())
+    manga.extraInfo = listOf(
+        SManga.ExtraInfo("Parodies", tags["parody"].orEmpty().map(Tag::name)),
+        SManga.ExtraInfo("Characters", tags["character"].orEmpty().map(Tag::name)),
+        SManga.ExtraInfo("Category", category),
+        SManga.ExtraInfo("Language", language?.let { if (translated == true) "$it TR" else it }),
+        SManga.ExtraInfo("Length", this@copyTo.length?.let { "$it pages" }),
+        SManga.ExtraInfo("File Size", size?.let { humanReadableByteCount(it, true) }),
+        SManga.ExtraInfo("Uploader", uploader),
+        SManga.ExtraInfo("Posted", datePosted?.let { EX_DATE_FORMAT.withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(it)) }),
+        SManga.ExtraInfo("Visible", visible),
+    )
 }
