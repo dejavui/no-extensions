@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "Hitomi"
-    versionCode = 48
+    versionCode = 1
     contentWarning = ContentWarning.NSFW
     val languages = listOf(
         "all", "en", "id", "jv", "ca", "ceb", "cs", "da", "de", "et", "es", "eo",
