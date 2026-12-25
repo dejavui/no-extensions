@@ -133,7 +133,7 @@ class ChapterDto(
         return SChapter(
             url = id.toString(),
             name = chapterName,
-            chapterNumber = number.toFloatOrNull() ?: -1f,
+            number = number.toDoubleOrNull() ?: Double.NaN,
             dateUpload = dateFormat.tryParseZonedDateTime(createdAt),
             memo = buildJsonObject { put("mangaId", JsonPrimitive(mangaId)) },
         )
