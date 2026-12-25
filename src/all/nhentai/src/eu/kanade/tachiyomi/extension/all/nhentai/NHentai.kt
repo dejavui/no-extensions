@@ -19,7 +19,6 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -29,6 +28,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 @Source
 class NHentai(
@@ -67,13 +67,11 @@ class NHentai(
             ?.value.orEmpty()
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
-        addInterceptor(NhApiRetryInterceptor())
         addNetworkInterceptor(NhGalleryCacheInterceptor())
         addNetworkInterceptor(NhAuthorizationInterceptor())
-        val host = baseUrl.toHttpUrl().host
         // 4 req/s with api key, 1/s otherwise
-        rateLimit(1) { it.host == host && apiKey.isNullOrBlank() }
-        rateLimit(4) { it.host == host }
+        rateLimit(1) { it.host == baseUrl.toHttpUrl().host && apiKey.isNullOrBlank() }
+        rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
     }
 
     override suspend fun getPopularMangaList(page: Int): MangasPage {
@@ -96,31 +94,33 @@ class NHentai(
     }
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-        val galleryId = query.removePrefix(PREFIX_ID_SEARCH).trim().toIntOrNull()
-            ?: query.trim().toIntOrNull()
+        val galleryId = when {
+            query.startsWith(PREFIX_ID_SEARCH) -> query.removePrefix(PREFIX_ID_SEARCH)
+            query.toIntOrNull() != null -> query
+            else -> null
+        }
         if (galleryId != null) {
-            return MangasPage(listOf(getGalleryManga(galleryId.toString())), false)
+            return MangasPage(listOf(getGalleryManga(galleryId)), false)
         }
 
-        val filterList = filters.ifEmpty { getFilterList() }
         val nhLangSearch = if (nhLang.isEmpty()) "" else "language:$nhLang "
-        val advQuery = filterList.combineQuery()
-        val favoriteFilter = filterList.firstInstanceOrNull<FavoriteFilter>()
+        val advQuery = filters.combineQuery()
+        val favoriteFilter = filters.firstInstanceOrNull<FavoriteFilter>()
         val offsetPage =
-            filterList.firstInstanceOrNull<OffsetPageFilter>()?.state?.toIntOrNull()?.plus(page) ?: page
+            filters.firstInstanceOrNull<OffsetPageFilter>()?.state?.toIntOrNull()?.plus(page) ?: page
 
         val url = if (favoriteFilter?.state == true) {
             "$apiUrl/favorites".toHttpUrl().newBuilder()
-                .addQueryParameter("q", "$query $advQuery".trim())
+                .addQueryParameter("q", "$query $advQuery")
                 .addQueryParameter("page", offsetPage.toString())
         } else {
             "$apiUrl/search".toHttpUrl().newBuilder()
                 // Blank query (Multi + sort by popular month/week/day) shows a 404-page
                 // Searching for `""` is a hacky way to return everything without any filtering
-                .addQueryParameter("query", "$query $nhLangSearch$advQuery".trim().ifBlank { "\"\"" })
+                .addQueryParameter("query", "$query $nhLangSearch$advQuery".ifBlank { "\"\"" })
                 .addQueryParameter("page", offsetPage.toString())
                 .apply {
-                    filterList.firstInstanceOrNull<SortFilter>()?.let { addQueryParameter("sort", it.toUriPart()) }
+                    filters.firstInstanceOrNull<SortFilter>()?.let { addQueryParameter("sort", it.toUriPart()) }
                 }
         }
         return client.get(url.build(), Fetch.XHR).toMangasPage()
@@ -139,10 +139,10 @@ class NHentai(
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val id = manga.url.removeSurrounding("/g/", "/")
-        val data = getGallery(id)
+        val data = client.get("$apiUrl/galleries/$id", Fetch.XHR).parseAs<Hentai>()
         return SMangaUpdate(
-            manga = if (fetchDetails) data.toSManga(getConfig().thumbServers.random(), displayFullTitle) else manga,
-            chapters = listOf(data.toSChapter()),
+            manga = { data.toSManga(getConfig().thumbServers.random(), displayFullTitle, lang == "all") },
+            chapters = { listOf(data.toSChapter(lang == "all")) },
         )
     }
 
@@ -202,7 +202,7 @@ class NHentai(
 
     // Lookups bypass getMangaUpdate, so mark the result resolved to avoid a second gallery fetch
     private suspend fun getGalleryManga(id: String): SManga = getGallery(id)
-        .toSManga(getConfig().thumbServers.random(), displayFullTitle)
+        .toSManga(getConfig().thumbServers.random(), displayFullTitle, lang == "all")
         .apply { initialized = true }
 
     private suspend fun getGallery(id: String): Hentai = client.get("$apiUrl/galleries/$id", Fetch.XHR).parseAs()
@@ -216,30 +216,6 @@ class NHentai(
             (res.numPages != null && res.numPages > currentPage) ||
                 (res.numPages == null && res.total != null && res.total > currentPage * res.perPage)
         return MangasPage(mangas, hasNextPage)
-    }
-
-    private inner class NhApiRetryInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val request = chain.request()
-            if (request.url.host != baseUrl.toHttpUrl().host || !API_PATH_REGEX.matches(request.url.encodedPath)) {
-                return chain.proceed(request)
-            }
-
-            val response = chain.proceed(request)
-            if (response.code != 429 || request.header(BACKOFF_RETRY_HEADER) != null) {
-                return response
-            }
-
-            val retryAfter = response.header("Retry-After")?.trim()
-            if (!retryAfter.isNullOrEmpty() && retryAfter.toLongOrNull() != 0L) return response
-
-            response.close()
-            return chain.proceed(
-                request.newBuilder()
-                    .header(BACKOFF_RETRY_HEADER, "1")
-                    .build(),
-            )
-        }
     }
 
     private class NhGalleryCacheInterceptor : Interceptor {
@@ -266,9 +242,8 @@ class NHentai(
                 return chain.proceed(request)
             }
 
-            val currentApiKey = apiKey
-            if (!currentApiKey.isNullOrBlank()) {
-                request = request.newBuilder().header("Authorization", "Key $currentApiKey").build()
+            if (!apiKey.isNullOrBlank()) {
+                request = request.newBuilder().header("Authorization", "Key $apiKey").build()
                 val response = chain.proceed(request)
                 if (response.code == 401) {
                     response.close()
@@ -299,9 +274,9 @@ class NHentai(
         const val PREFIX_ID_SEARCH = "id:"
         private val GALLERY_PATH_REGEX = Regex("^/api/v2/galleries/\\d+/?$")
         private val API_PATH_REGEX = Regex("^/api/v2/.*$")
-        private const val BACKOFF_RETRY_HEADER = "X-NHentai-Backoff-Retry"
         private const val GALLERY_CACHE_MAX_AGE_SECONDS = 7200
         private const val TITLE_PREF = "Display manga title as:"
+
         private const val SORT_PREF = "Default sort preference when searching"
     }
 }

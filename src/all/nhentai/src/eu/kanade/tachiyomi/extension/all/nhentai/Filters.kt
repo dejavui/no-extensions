@@ -3,7 +3,7 @@ package eu.kanade.tachiyomi.extension.all.nhentai
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 
-internal fun getFilters(defaultSort: String?): FilterList = FilterList(
+internal fun getFilters(defaultSort: String?) = FilterList(
     Filter.Header("Separate tags with commas (,)"),
     Filter.Header("Prepend with dash (-) to exclude"),
     TagFilter(),
@@ -17,6 +17,7 @@ internal fun getFilters(defaultSort: String?): FilterList = FilterList(
     UploadedFilter(),
     Filter.Header("Filter by pages, for example: (>20)"),
     PagesFilter(),
+
     Filter.Separator(),
     SortFilter(SORT_OPTIONS.indexOfFirst { it.second == defaultSort }.coerceAtLeast(0)),
     OffsetPageFilter(),
@@ -28,18 +29,18 @@ internal fun FilterList.combineQuery(): String = buildString {
     filterIsInstance<AdvSearchEntryFilter>().forEach { filter ->
         filter.state.split(",")
             .map(String::trim)
-            .filterNot(String::isBlank)
+            .filter(String::isNotEmpty)
             .forEach { tag ->
-                val isRange = filter is PagesFilter || filter is UploadedFilter
+                val y = !(filter.name == "Pages" || filter.name == "Uploaded")
                 if (tag.startsWith("-")) append("-")
                 append(filter.name, ':')
-                if (!isRange) append('"')
+                if (y) append('"')
                 append(tag.removePrefix("-"))
-                if (!isRange) append('"')
+                if (y) append('"')
                 append(" ")
             }
     }
-}.trim()
+}
 
 internal class TagFilter : AdvSearchEntryFilter("Tags")
 internal class CategoryFilter : AdvSearchEntryFilter("Categories")
