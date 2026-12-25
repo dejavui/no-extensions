@@ -57,7 +57,7 @@ class MatoChapterDto(
     fun toSChapter(): SChapter = SChapter(
         url = id,
         name = title,
-        chapterNumber = number.toFloat(),
+        number = number,
         dateUpload = dateFormat.tryParseDateTime(publishedAt, vnZone),
     )
 }

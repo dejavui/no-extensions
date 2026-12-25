@@ -37,14 +37,14 @@ class MangaDto(
         title = this@MangaDto.title
         thumbnailUrl = coverUrl
         url = "$id"
-        description = buildString {
-            appendIfNotEmpty("Tên khác", differentNames)
-            appendIfNotEmpty("Parody", parodies.map { it.name.trim() })
-            appendIfNotEmpty("Nhân vật", characters.map { it.name.trim() })
-            appendIfNotEmpty("Code author", authors.map { it.id.toString().trim() })
-            append("Code manga: $id\n\n")
-            append(this@MangaDto.description)
-        }
+        description = this@MangaDto.description
+        altTitles = differentNames
+        extraInfo = listOf(
+            SManga.ExtraInfo("Parody", parodies.map { it.name.trim() }),
+            SManga.ExtraInfo("Nhân vật", characters.map { it.name.trim() }),
+            SManga.ExtraInfo("Code author", authors.map { it.id.toString() }),
+            SManga.ExtraInfo("Code manga", "$id"),
+        )
         author = authors.joinToString { it.name }
         genres = this@MangaDto.genres.map { it.name }
         status = SManga.Status.UNKNOWN
@@ -54,12 +54,6 @@ class MangaDto(
         title = this@MangaDto.title
         thumbnailUrl = coverUrl
         url = "$id"
-    }
-}
-
-private fun StringBuilder.appendIfNotEmpty(label: String, list: List<String>) {
-    if (list.isNotEmpty()) {
-        append("$label: ${list.joinToString()}\n\n")
     }
 }
 
@@ -86,9 +80,7 @@ class ChapterDto(
     fun toSChapter(mangaId: String): SChapter = SChapter.create().apply {
         url = "$mangaId/$id"
         name = title?.takeIf { it.isNotBlank() } ?: "Chapter $order"
-        chapterNumber = order.toFloat()
-        dateUpload = dateFormat.tryParseDateTime(createdAt, vnZone)
-        chapterNumber = order.toFloat()
+        number = order.toDouble()
         dateUpload = dateFormat.tryParseDateTime(createdAt, vnZone)
     }
 }
