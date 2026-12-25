@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.extension.all.hitomi
 
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.UpdateStrategy
+import keiyoushi.utils.languageTag
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
@@ -74,9 +75,10 @@ class Parody(
     val formatted get() = parody.toCamelCase()
 }
 
-internal fun Gallery.toSManga(): SManga = SManga(
+internal fun Gallery.toSManga(setLanguage: Boolean): SManga = SManga(
     url = galleryurl,
     title = title,
+    language = if (setLanguage) this@toSManga.language?.let(::languageTag) else null,
     thumbnailUrl = files.firstOrNull()?.let {
         HttpUrl.Builder().apply {
             scheme("https")
@@ -89,20 +91,14 @@ internal fun Gallery.toSManga(): SManga = SManga(
     artist = artists?.joinToString { it.formatted },
     author = groups?.joinToString { it.formatted } ?: artists?.joinToString { it.formatted },
     status = SManga.Status.COMPLETED,
-    description = buildString {
-        japaneseTitle?.let {
-            append("Japanese title: ", it, "\n")
-        }
-        parodys?.joinToString { it.formatted }?.let {
-            append("Series: ", it, "\n")
-        }
-        characters?.joinToString { it.formatted }?.let {
-            append("Characters: ", it, "\n")
-        }
-        type?.let { append("Type: ", it, "\n") }
-        append("Pages: ", files.size, "\n")
-        language?.let { append("Language: ", language) }
-    },
+    altTitles = listOfNotNull(japaneseTitle),
+    extraInfo = listOf(
+        SManga.ExtraInfo("Series", parodys.orEmpty().map { it.formatted }),
+        SManga.ExtraInfo("Characters", characters.orEmpty().map { it.formatted }),
+        SManga.ExtraInfo("Type", type),
+        SManga.ExtraInfo("Pages", files.size.toString()),
+        SManga.ExtraInfo("Language", this@toSManga.language),
+    ),
     genres = tags?.map { it.formatted }.orEmpty(),
     updateStrategy = UpdateStrategy.ONLY_FETCH_ONCE,
     initialized = true,
