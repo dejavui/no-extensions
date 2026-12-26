@@ -1,0 +1,20 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
+keiyoushi {
+    name = "Doujiva"
+    versionCode = 3
+    contentWarning = ContentWarning.NSFW
+
+    source {
+        baseUrl = "https://doujiva.com"
+        lang = "all"
+    }
+
+    deeplink {
+        path("/manga/..*")
+    }
+}

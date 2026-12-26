@@ -1,0 +1,370 @@
+package eu.kanade.tachiyomi.extension.all.comicklive
+
+import androidx.preference.MultiSelectListPreference
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
+import keiyoushi.annotation.Source
+import keiyoushi.network.Fetch
+import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.KeiSource
+import keiyoushi.source.model.MangasPage
+import keiyoushi.source.model.Page
+import keiyoushi.source.model.SChapter
+import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.asJsoup
+import keiyoushi.utils.firstInstance
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferences
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonElement
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonElement
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+
+@Source
+abstract class Comick :
+    KeiSource(),
+    ConfigurableSource {
+
+    private val preferences = getPreferences()
+
+    override fun getHomeUrl() = "$baseUrl/search"
+
+    override fun OkHttpClient.Builder.configureClient() = rateLimit(2) { it.host == baseUrl.toHttpUrl().host }
+
+    override suspend fun getPopularMangaList(page: Int): MangasPage {
+        val url = "$baseUrl/api/comics/top".toHttpUrl().newBuilder().apply {
+            val (type, days) = when (page) {
+                1 -> "follow" to 7
+                2 -> "follow" to 30
+                3 -> "follow" to 90
+                // The site returns the same list for every range of this type
+                else -> "most_follow_new" to 7
+            }
+            addQueryParameter("day", days.toString())
+            addQueryParameter("type", type)
+        }.build()
+
+        val data = client.get(url, Fetch.XHR).parseAs<Data<List<BrowseComic>>>()
+
+        return MangasPage(
+            mangas = data.data.map(BrowseComic::toSManga),
+            hasNextPage = page < 4,
+        )
+    }
+
+    private var latestNextCursor: String? = null
+    private var searchNextCursor: String? = null
+
+    override suspend fun getLatestMangaList(page: Int): MangasPage {
+        if (page == 1) {
+            latestNextCursor = null
+        } else {
+            checkNotNull(latestNextCursor) { "Can't load page $page before page 1" }
+        }
+
+        val url = "$baseUrl/api/chapters/latest".toHttpUrl().newBuilder().apply {
+            addQueryParameter("order", "new")
+            addQueryParameter("page", page.toString())
+            if (page > 1) addQueryParameter("cursor", latestNextCursor)
+        }.build()
+
+        val data = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
+
+        latestNextCursor = data.cursor
+
+        return MangasPage(
+            mangas = data.data.map(BrowseComic::toSManga),
+            hasNextPage = data.cursor != null,
+        )
+    }
+
+    override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
+        if (url.host !in SITE_HOSTS || url.pathSegments.size < 2 || url.pathSegments[0] != "comic") return null
+
+        return getDetails("$baseUrl/comic/${url.pathSegments[1]}")
+    }
+
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+        if (page == 1) {
+            searchNextCursor = null
+        } else {
+            checkNotNull(searchNextCursor) { "Can't load page $page before page 1" }
+        }
+
+        val url = "$baseUrl/api/search".toHttpUrl().newBuilder().apply {
+            filters.firstInstance<SortFilter>().let {
+                addQueryParameter("order_by", it.selected)
+                addQueryParameter("order_direction", if (it.state!!.ascending) "asc" else "desc")
+            }
+            filters.firstInstanceOrNull<GenreFilter>()?.let { genre ->
+                genre.included.forEach {
+                    addQueryParameter("genres", it)
+                }
+                genre.excluded.forEach {
+                    addQueryParameter("excludes", it)
+                }
+            }
+            filters.firstInstanceOrNull<TagFilterText>()?.let { text ->
+                text.state.split(",").filter(String::isNotBlank).forEach {
+                    val value = it.trim().lowercase().replace(spaceSlashRegex, "-")
+                    addQueryParameter(
+                        if (value.startsWith("-")) "excluded_tags" else "tags",
+                        value.removePrefix("-"),
+                    )
+                }
+            }
+            filters.firstInstanceOrNull<TagFilters>()?.let { tags ->
+                tags.state.forEach { letter ->
+                    letter.included.forEach {
+                        addQueryParameter("tags", it)
+                    }
+                    letter.excluded.forEach {
+                        addQueryParameter("excluded_tags", it)
+                    }
+                }
+            }
+            filters.firstInstance<DemographicFilter>().checked.forEach {
+                addQueryParameter("demographic", it)
+            }
+            filters.firstInstance<CreatedAtFilter>().selected?.let {
+                addQueryParameter("time", it)
+            }
+            filters.firstInstance<TypeFilter>().checked.forEach {
+                addQueryParameter("country", it)
+            }
+            filters.firstInstance<MinimumChaptersFilter>().state.let {
+                if (it.isNotBlank()) {
+                    if (it.toIntOrNull() == null) {
+                        throw Exception("Invalid minimum chapters value: $it")
+                    }
+                    addQueryParameter("minimum", it)
+                }
+            }
+            filters.firstInstance<StatusFilter>().selected?.let {
+                addQueryParameter("status", it)
+            }
+            filters.firstInstance<ReleaseFrom>().selected?.let {
+                addQueryParameter("from", it)
+            }
+            filters.firstInstance<ReleaseTo>().selected?.let {
+                addQueryParameter("to", it)
+            }
+            filters.firstInstance<ContentRatingFilter>().selected?.let {
+                addQueryParameter("content_rating", it)
+            }
+            addQueryParameter("showAll", "false")
+            addQueryParameter("exclude_mylist", "false")
+            if (query.isNotBlank()) {
+                if (query.trim().length < 3) {
+                    throw Exception("Query must be at least 3 characters")
+                }
+                addQueryParameter("q", query.trim())
+            }
+            addQueryParameter("type", "comic")
+            if (page > 1) {
+                addQueryParameter("cursor", searchNextCursor)
+            }
+        }.build()
+
+        val data = client.get(url, Fetch.XHR).parseAs<SearchResponse>()
+
+        searchNextCursor = data.cursor
+
+        return MangasPage(
+            mangas = data.data.map(BrowseComic::toSManga),
+            hasNextPage = data.cursor != null,
+        )
+    }
+
+    override fun getMangaUrl(manga: SManga) = "$baseUrl/comic/${manga.url}"
+
+    override suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter>,
+        fetchDetails: Boolean,
+        fetchChapters: Boolean,
+    ): SMangaUpdate = SMangaUpdate(
+        manga = { if (fetchDetails) getDetails(getMangaUrl(manga)) else manga },
+        chapters = { if (fetchChapters) getChapterList(manga.url) else chapters },
+    )
+
+    private suspend fun getDetails(url: String): SManga = client.get(url, Fetch.DOCUMENT).asJsoup()
+        .selectFirst("#comic-data")!!.data()
+        .parseAs<ComicData>()
+        .toSManga(baseUrl)
+
+    private suspend fun getChapterList(slug: String): List<SChapter> {
+        val languages = languageWhitelist
+        val language = languages.singleOrNull()
+        val firstPage = getChapterPage(slug, language, 1)
+
+        // The API takes one language; a short list or many languages are fewer requests unfiltered
+        val chapters = if (languages.size in 2..5 && languages.size < firstPage.pagination.lastPage) {
+            coroutineScope {
+                languages.map { async { getChapters(slug, it, getChapterPage(slug, it, 1)) } }.awaitAll()
+            }.flatten().sortedByDescending { it.number }
+        } else {
+            getChapters(slug, language, firstPage).filter { languages.isEmpty() || it.lang in languages }
+        }
+
+        return chapters.map { it.toSChapter(slug) }
+    }
+
+    private suspend fun getChapters(slug: String, language: String?, firstPage: ChapterList) = coroutineScope {
+        val otherPages = (2..firstPage.pagination.lastPage).map { page ->
+            async { getChapterPage(slug, language, page) }
+        }.awaitAll()
+
+        firstPage.data + otherPages.flatMap { it.data }
+    }
+
+    private suspend fun getChapterPage(slug: String, language: String?, page: Int): ChapterList {
+        val url = "$baseUrl/api/comics/$slug/chapter-list".toHttpUrl().newBuilder().apply {
+            language?.let { addQueryParameter("lang", it) }
+            if (page > 1) addQueryParameter("page", page.toString())
+        }.build()
+
+        return client.get(url, Fetch.XHR).parseAs<ChapterList>()
+    }
+
+    override suspend fun getPageList(chapter: SChapter): List<Page> {
+        val data = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
+            .selectFirst("#sv-data")!!.data()
+            .parseAs<PageListData>()
+
+        return data.chapter.images.mapIndexed { index, image ->
+            Page(index, imageUrl = image.url)
+        }
+    }
+
+    override val supportsFilterFetching = true
+
+    override suspend fun fetchFilterData() = client.get("$baseUrl/api/metadata", Fetch.XHR).parseAs<Metadata>().toJsonElement()
+
+    override fun getFilterList(data: JsonElement?): FilterList {
+        val filters = mutableListOf(
+            SortFilter(),
+            DemographicFilter(),
+            TypeFilter(),
+        )
+
+        val metadata = data?.parseAs<Metadata>()
+        metadata?.genres?.takeIf { it.isNotEmpty() }?.let { filters.add(GenreFilter(it)) }
+        metadata?.tags?.takeIf { it.isNotEmpty() }?.let { filters.add(TagFilters(it)) }
+
+        filters.addAll(
+            listOf(
+                Filter.Separator(),
+                Filter.Header("Separate tags with commas (,)"),
+                Filter.Header("Prepend with dash (-) to exclude"),
+                TagFilterText(),
+                Filter.Separator(),
+                CreatedAtFilter(),
+                MinimumChaptersFilter(),
+                StatusFilter(),
+                ContentRatingFilter(),
+                ReleaseFrom(),
+                ReleaseTo(),
+            ),
+        )
+
+        return FilterList(filters)
+    }
+
+    private val languageWhitelist: Set<String>
+        get() = preferences.getStringSet(LANGUAGE_WHITELIST, setOf("en")).orEmpty()
+
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        MultiSelectListPreference(screen.context).apply {
+            key = LANGUAGE_WHITELIST
+            title = "Chapter Languages"
+            summary = "Leave empty for All"
+            entries = LANGUAGES.map { it.first }.toTypedArray()
+            entryValues = LANGUAGES.map { it.second }.toTypedArray()
+            setDefaultValue(setOf("en"))
+        }.also(screen::addPreference)
+    }
+
+    private companion object {
+        private val spaceSlashRegex = Regex("[ /]")
+        private const val LANGUAGE_WHITELIST = "language_whitelist"
+        private val SITE_HOSTS = setOf("comick.live", "comick.art")
+
+        // $baseUrl/api/languages
+        private val LANGUAGES = listOf(
+            "English" to "en",
+            "Portuguese (Brazil)" to "pt-br",
+            "Spanish (Latin America)" to "es-419",
+            "Russian" to "ru",
+            "Vietnamese" to "vi",
+            "French" to "fr",
+            "Polish" to "pl",
+            "Indonesian" to "id",
+            "Turkish" to "tr",
+            "Italian" to "it",
+            "Spanish (Spain)" to "es",
+            "Ukrainian" to "uk",
+            "Arabic" to "ar",
+            "Chinese (Hong Kong)" to "zh-hk",
+            "Hungarian" to "hu",
+            "Chinese" to "zh",
+            "German" to "de",
+            "Korean" to "ko",
+            "Thai" to "th",
+            "Catalan" to "ca",
+            "Bulgarian" to "bg",
+            "Persian" to "fa",
+            "Romanian" to "ro",
+            "Czech" to "cs",
+            "Mongolian" to "mn",
+            "Portuguese (Portugal)" to "pt",
+            "Hebrew" to "he",
+            "Hindi" to "hi",
+            "Filipino" to "tl",
+            "Malay" to "ms",
+            "Finnish" to "fi",
+            "Basque" to "eu",
+            "Kazakh" to "kk",
+            "Serbian" to "sr",
+            "Burmese" to "my",
+            "Japanese" to "ja",
+            "Greek" to "el",
+            "Dutch" to "nl",
+            "Bengali" to "bn",
+            "Uzbek" to "uz",
+            "Esperanto" to "eo",
+            "Georgian" to "ka",
+            "Lithuanian" to "lt",
+            "Danish" to "da",
+            "Tamil" to "ta",
+            "Swedish" to "sv",
+            "Belarusian" to "be",
+            "Galician" to "gl",
+            "Chuvash" to "cv",
+            "Croatian" to "hr",
+            "Latin" to "la",
+            "Urdu" to "ur",
+            "Nepali" to "ne",
+            "Norwegian" to "no",
+            "Albanian" to "sq",
+            "Irish" to "ga",
+            "Javanese" to "jv",
+            "Telugu" to "te",
+            "Slovene" to "sl",
+            "Estonian" to "et",
+            "Azerbaijani" to "az",
+            "Slovak" to "sk",
+            "Afrikaans" to "af",
+            "Latvian" to "lv",
+        )
+    }
+}

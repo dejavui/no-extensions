@@ -1,0 +1,25 @@
+import io.github.keiyoushi.gradle.api.ContentWarning
+
+plugins {
+    alias(kei.plugins.extension)
+}
+
+keiyoushi {
+    name = "Comick (Unoriginal)"
+    versionCode = 10
+    contentWarning = ContentWarning.MIXED
+
+    source {
+        lang = "all"
+        baseUrl {
+            mirrors(
+                "https://comick.live",
+                "https://comick.art",
+            )
+        }
+        id = 4972933717624256217
+    }
+    deeplink {
+        path("/comic/..*")
+    }
+}
