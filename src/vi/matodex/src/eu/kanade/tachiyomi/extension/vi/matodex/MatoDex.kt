@@ -72,9 +72,7 @@ abstract class MatoDex : KeiSource() {
         }
 
         val chaptersList = client.get("$apiUrl/chapters.json", Fetch.XHR).use { response ->
-            response.parseAs<List<MatoChapterDto>>()
-                .map { it.toSChapter() }
-                .sortedByDescending { it.chapterNumber }
+            response.parseAs<List<MatoChapterDto>>().map { it.toSChapter() }
         }
 
         return SMangaUpdate(details, chaptersList)

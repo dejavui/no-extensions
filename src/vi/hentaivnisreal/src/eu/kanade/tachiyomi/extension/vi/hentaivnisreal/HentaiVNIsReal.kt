@@ -147,11 +147,12 @@ abstract class HentaiVNIsReal : KeiSource() {
                 if (isNotEmpty()) append("\n\n")
                 append(synopsis)
             }
-        }.ifEmpty { null }
+        }
 
         return SManga(
             url = mangaUrl,
             title = info.selectFirst("h1 a")!!.text(),
+            altTitles = listOfNotNull(info.select("span.info:contains(Tên Khác:) + span").text()),
             author = info.select("span.info:contains(Tác giả:) + span").text().takeIf { it.isNotBlank() },
             genres = info.select("span.info:contains(Thể Loại:) ~ span a.tag").map { it.text() },
             status = parseStatus(info.select("span.info:contains(Tình Trạng:) + span").text()),
