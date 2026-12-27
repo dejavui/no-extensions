@@ -1,12 +1,31 @@
 package eu.kanade.tachiyomi.extension.vi.cuutruyen
 
 import eu.kanade.tachiyomi.source.model.Filter
+import eu.kanade.tachiyomi.source.model.FilterList
+import kotlinx.serialization.Serializable
 
-class TagFilter(tags: List<Tag>) :
-    Filter.Group<Tag>(
+@Serializable
+class TagOption(val name: String, val slug: String)
+
+class TagFilter(tags: List<TagOption>) :
+    Filter.Group<TagCheckBox>(
         "Thể loại",
-        tags,
-    )
+        tags.map { TagCheckBox(it.name, it.slug) },
+    ) {
+    fun selectedNames(): List<String> = state.filter { it.state }.map { it.slug }
+}
+
+class TagCheckBox(name: String, val slug: String) : Filter.CheckBox(name)
+
+fun getFilters(tags: List<TagOption>?): FilterList = if (tags.isNullOrEmpty()) {
+    FilterList(TagFilter(staticTagList))
+} else {
+    FilterList(TagFilter(tags))
+}
+
+private val staticTagList: List<TagOption> by lazy {
+    tagList().map { TagOption(it.name, it.id) }
+}
 
 class Tag(name: String, val id: String) : Filter.CheckBox(name) {
     override fun toString(): String = name

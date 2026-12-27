@@ -15,15 +15,16 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
-import keiyoushi.utils.getPreferences
+import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.string
+import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
 import okhttp3.CacheControl
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
-import okhttp3.Response
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -31,25 +32,28 @@ abstract class CuuTruyen :
     KeiSource(),
     ConfigurableSource {
 
-    private val preferences: SharedPreferences = getPreferences()
+    private val preferences: SharedPreferences by getPreferencesLazy()
 
     private val apiUrl: String get() = "$baseUrl/api/v2"
 
     override fun OkHttpClient.Builder.configureClient() = apply {
         addInterceptor(ImageInterceptor())
-        addInterceptor(::thumbnailIntercept)
         rateLimit(1, 2.seconds) { it.host == baseUrl.toHttpUrl().host }
     }
 
-    private val titleCache = object : LinkedHashMap<Int, String?>(
-        (TITLE_CACHE_CAPACITY / TITLE_CACHE_LOAD_FACTOR).toInt(),
-        TITLE_CACHE_LOAD_FACTOR,
-        true,
-    ) {
-        override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<Int, String?>?,
-        ): Boolean = size > TITLE_CACHE_CAPACITY
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        ListPreference(screen.context).apply {
+            key = COVER_QUALITY_PREF_KEY
+            title = "Chất lượng ảnh bìa"
+            summary = "%s"
+            entries = arrayOf("Chất lượng cao (Desktop)", "Chất lượng thấp (Mobile)")
+            entryValues = arrayOf(COVER_QUALITY_DESKTOP, COVER_QUALITY_MOBILE)
+            setDefaultValue(COVER_QUALITY_DESKTOP)
+        }.also(screen::addPreference)
     }
+
+    private val useMobileCover: Boolean
+        get() = preferences.getString(COVER_QUALITY_PREF_KEY, COVER_QUALITY_DESKTOP) == COVER_QUALITY_MOBILE
 
     // ============================== Popular ===============================
 
@@ -61,7 +65,7 @@ abstract class CuuTruyen :
             addQueryParameter("per_page", "24")
         }.build()
 
-        client.get(url, Fetch.NONE, CacheControl.FORCE_NETWORK).use { response ->
+        client.get(url, Fetch.XHR, CacheControl.FORCE_NETWORK).use { response ->
             val responseDto = response.parseAs<ResponseDto<List<MangaDto>>>()
             return parseMangaList(responseDto.data, responseDto.metadata)
         }
@@ -76,7 +80,7 @@ abstract class CuuTruyen :
             addQueryParameter("per_page", "30")
         }.build()
 
-        client.get(url, Fetch.NONE, CacheControl.FORCE_NETWORK).use { response ->
+        client.get(url, Fetch.XHR, CacheControl.FORCE_NETWORK).use { response ->
             val responseDto = response.parseAs<ResponseDto<List<MangaDto>>>()
             return parseMangaList(responseDto.data, responseDto.metadata)
         }
@@ -94,44 +98,34 @@ abstract class CuuTruyen :
             if (id.toIntOrNull() == null) {
                 throw Exception("ID tìm kiếm không hợp lệ (phải là một số).")
             }
-            val manga = client.get("$apiUrl/mangas/$id", Fetch.NONE).use { response ->
+            val manga = client.get("$apiUrl/mangas/$id", Fetch.XHR).use { response ->
                 response.parseAs<ResponseDto<MangaDto>>()
                     .data
-                    .toSManga(preferences.useMobileCover)
+                    .toSManga(useMobileCover)
             }
             return MangasPage(listOf(manga), false)
         }
+
+        val tagQuery = filters.firstInstanceOrNull<TagFilter>()
+            ?.selectedNames()
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString(" AND ") { "\"$it\"" }
 
         val url = apiUrl.toHttpUrl().newBuilder().apply {
             addPathSegments("mangas/search")
             if (query.isNotEmpty()) {
                 addQueryParameter("q", query)
             }
-            (filters.ifEmpty { getFilterList() }).forEach { filter ->
-                when (filter) {
-                    is TagFilter -> {
-                        val tags = filter.state.filter { it.state }
-                            .joinToString(" AND ") { "\"${it.id}\"" }
-                        if (tags.isNotEmpty()) {
-                            addQueryParameter("tags", tags)
-                        }
-                    }
-                    else -> {}
-                }
+            if (tagQuery != null) {
+                addQueryParameter("tags", tagQuery)
             }
             addQueryParameter("page", page.toString())
             addQueryParameter("per_page", "24")
         }.build()
 
-        client.get(url, Fetch.NONE, CacheControl.FORCE_NETWORK).use { response ->
-            val path = response.request.url.encodedPath
-            if (path.endsWith("mangas/search") || path.endsWith("mangas/top")) {
-                val responseDto = response.parseAs<ResponseDto<List<MangaDto>>>()
-                return parseMangaList(responseDto.data, responseDto.metadata)
-            }
-
-            val responseDto = response.parseAs<ResponseDto<SearchByTagDTO>>()
-            return parseMangaList(responseDto.data.mangas, responseDto.metadata)
+        client.get(url, Fetch.XHR, CacheControl.FORCE_NETWORK).use { response ->
+            val responseDto = response.parseAs<ResponseDto<List<MangaDto>>>()
+            return parseMangaList(responseDto.data, responseDto.metadata)
         }
     }
 
@@ -139,37 +133,26 @@ abstract class CuuTruyen :
         data: List<MangaDto>,
         metadata: PaginationMetadataDto?,
     ): MangasPage {
-        val useMobileCover = preferences.useMobileCover
         val manga = data.map { it.toSManga(useMobileCover) }
         val hasNextPage = metadata?.let { it.currentPage < it.totalPages } ?: false
-
-        data.forEach {
-            titleCache[it.id] = if (useMobileCover) it.coverMobileUrl else it.coverUrl
-        }
 
         return MangasPage(manga, hasNextPage)
     }
 
+    // =========================== Manga Details ============================
+
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
-        if (url.host == baseUrl.toHttpUrl().host &&
-            url.pathSegments.size >= 2 &&
-            url.pathSegments[0] == "mangas"
-        ) {
-            val mangaId = url.pathSegments[1]
-            client.get("$apiUrl/mangas/$mangaId", Fetch.NONE).use { response ->
-                return response.parseAs<ResponseDto<MangaDto>>()
-                    .data
-                    .toSManga(preferences.useMobileCover)
-            }
-        }
-        return null
+        if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "mangas") return null
+        val mangaId = url.pathSegments.getOrNull(1)?.toIntOrNull() ?: return null
+        val detail = client.get("$apiUrl/mangas/$mangaId", Fetch.XHR)
+            .parseAs<ResponseDto<MangaDtoDetail>>()
+            .data
+        return detail.toSManga(useMobileCover).apply { initialized = true }
     }
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/mangas/${manga.url.substringAfterLast('/')}"
 
-    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/mangas/${chapter.memo["mangaId"]?.parseAs<String>()}/chapters/${chapter.url.substringAfterLast('/')}"
-
-    // =========================== Manga Details ============================
+    override fun getChapterUrl(chapter: SChapter): String = "$baseUrl/mangas/${chapter.memo["mangaId"]?.string ?: chapter.memo["mangaId"]?.parseAs<String>()}/chapters/${chapter.url.substringAfterLast('/')}"
 
     override suspend fun getMangaUpdate(
         manga: SManga,
@@ -178,23 +161,25 @@ abstract class CuuTruyen :
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val mangaId = manga.url.substringAfterLast('/')
-        val useMobileCover = preferences.useMobileCover
+        val detail = client.get("$apiUrl/mangas/$mangaId", Fetch.XHR)
+            .parseAs<ResponseDto<MangaDtoDetail>>().data
 
         return SMangaUpdate(
             manga = {
                 if (fetchDetails) {
-                    client.get("$baseUrl/api/v2/mangas/$mangaId", Fetch.XHR)
-                        .parseAs<ResponseDto<MangaDto>>()
-                        .data.toSManga(useMobileCover)
+                    detail.toSManga(useMobileCover)
                 } else {
                     manga
                 }
             },
             chapters = {
                 if (fetchChapters) {
-                    client.get("$baseUrl/api/v2/mangas/$mangaId/chapters", Fetch.XHR)
+                    val scanlators = detail.teamNames()
+                    client.get("$apiUrl/mangas/$mangaId/chapters", Fetch.XHR)
                         .parseAs<ResponseDto<List<ChapterDto>>>()
-                        .data.map { it.toSChapter(mangaId) }
+                        .data
+                        .sortedByDescending { it.sortOrder }
+                        .map { it.toSChapter(mangaId, scanlators) }
                 } else {
                     chapters
                 }
@@ -210,64 +195,30 @@ abstract class CuuTruyen :
             addPathSegment(chapter.url.substringAfterLast('/'))
         }.build()
 
-        client.get(url, Fetch.NONE, CacheControl.FORCE_NETWORK).use { response ->
-            return response.parseAs<ResponseDto<ChapterDto>>().data.pages!!
-                .map { it.toPage() }
+        client.get(url, Fetch.XHR, CacheControl.FORCE_NETWORK).use { response ->
+            val pages = response.parseAs<ResponseDto<ChapterReaderDto>>().data.pages
+            return pages.sortedBy { it.order }.mapIndexed { index, page ->
+                page.toPage(index)
+            }
         }
     }
 
     // ============================== Filters ===============================
 
-    override fun getFilterList(data: JsonElement?): FilterList = FilterList(
-        TagFilter(tagList()),
-    )
+    override val supportsFilterFetching get() = true
 
-    private fun thumbnailIntercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
-        val response = chain.proceed(request)
-        val path = request.url.encodedPath
-        val isMangaCoverRequest = path
-            .contains("/manga/") && path.contains("/cover/")
+    override suspend fun fetchFilterData(): JsonElement = client.get("$apiUrl/tags/popular", Fetch.XHR)
+        .parseAs<ResponseDto<TagGroupsDto>>()
+        .data
+        .allTags()
+        .toJsonElement()
 
-        if (response.isSuccessful || !isMangaCoverRequest) {
-            return response
-        }
-
-        val titleId = path.substringAfter("/manga/")
-            .substringBefore("/cover/")
-            .toIntOrNull() ?: return response
-        val newCover = titleCache[titleId] ?: return response
-
-        response.close()
-        return chain.proceed(request.newBuilder().url(newCover).build())
-    }
-
-    override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        ListPreference(screen.context).apply {
-            key = "coverQuality"
-            title = "Chất lượng ảnh bìa"
-            entries = arrayOf("Chất lượng cao", "Di động")
-            entryValues = arrayOf("cover_url", "cover_mobile_url")
-            setDefaultValue("cover_url")
-
-            setOnPreferenceChangeListener { _, newValue ->
-                val selected = newValue as String
-                val index = findIndexOfValue(selected)
-                val entry = entryValues[index] as String
-
-                preferences.edit()
-                    .putString("coverQuality", entry)
-                    .commit()
-            }
-        }.let(screen::addPreference)
-    }
-
-    private val SharedPreferences.useMobileCover
-        get() = getString("coverQuality", "cover_url") == "cover_mobile_url"
+    override fun getFilterList(data: JsonElement?): FilterList = getFilters(data?.parseAs<List<TagOption>>())
 
     companion object {
         private const val PREFIX_ID_SEARCH = "id:"
-        private const val TITLE_CACHE_CAPACITY = 120
-        private const val TITLE_CACHE_LOAD_FACTOR = 0.7F
+        private const val COVER_QUALITY_PREF_KEY = "coverQuality"
+        private const val COVER_QUALITY_DESKTOP = "cover_url"
+        private const val COVER_QUALITY_MOBILE = "cover_mobile_url"
     }
 }

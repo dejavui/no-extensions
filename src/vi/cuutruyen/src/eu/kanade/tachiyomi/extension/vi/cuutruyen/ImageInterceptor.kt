@@ -6,72 +6,78 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.util.Base64
 import okhttp3.Interceptor
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Buffer
 import java.io.IOException
-import java.io.InputStream
 
 class ImageInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
-        val response = chain.proceed(chain.request())
-        val fragment = response.request.url.fragment
+        val request = chain.request()
+        val drmData = request.url.fragment
+            ?.takeIf { it.startsWith("drm_data=") }
+            ?.removePrefix("drm_data=")
+            ?.takeIf(String::isNotEmpty)
+            ?: return chain.proceed(request)
 
-        if (fragment == null || !fragment.contains(DRM_DATA_KEY)) {
-            return response
-        }
-
-        val drmData = fragment.substringAfter("$DRM_DATA_KEY=")
-        val image = unscrambleImage(response.body.byteStream(), drmData)
-        val body = image.asResponseBody("image/jpeg".toMediaType())
-        return response.newBuilder()
-            .body(body)
+        val imageRequest = request.newBuilder()
+            .url(request.url.newBuilder().fragment(null).build())
             .build()
+        val response = chain.proceed(imageRequest)
+        if (!response.isSuccessful) return response
+
+        return response.use {
+            val mediaType = it.body.contentType()
+            val source = it.body.byteStream().use(BitmapFactory::decodeStream)
+                ?: throw IOException("Failed to decode scrambled image")
+
+            val result = try {
+                unscramble(source, drmData)
+            } finally {
+                source.recycle()
+            }
+
+            try {
+                val output = Buffer()
+                if (!result.compress(Bitmap.CompressFormat.JPEG, 100, output.outputStream())) {
+                    throw IOException("Failed to encode unscrambled image")
+                }
+                it.newBuilder()
+                    .body(output.asResponseBody(mediaType))
+                    .build()
+            } finally {
+                result.recycle()
+            }
+        }
     }
 
-    private fun unscrambleImage(image: InputStream, drmData: String): Buffer {
-        val bitmap = BitmapFactory.decodeStream(image)
+    private fun unscramble(source: Bitmap, drmData: String): Bitmap {
+        val decoded = Base64.decode(drmData, Base64.DEFAULT)
+        val key = decryptionKey.encodeToByteArray()
+        val mapping = decoded.mapIndexed { index, byte ->
+            (byte.toInt() xor key[index % key.size].toInt()).toByte()
+        }.toByteArray().decodeToString()
 
-        val result = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+        if (!mapping.startsWith(drmVersion)) {
+            throw IOException("Unsupported CuuTruyen DRM data")
+        }
+
+        val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
 
-        val data = Base64.decode(drmData, Base64.DEFAULT)
-            .decodeXorCipher(DECRYPTION_KEY)
-            .decodeToString()
+        var sourceY = 0
+        mapping.split('|').drop(1).forEach { tile ->
+            val (destinationY, height) = tile.split('-', limit = 2).map(String::toInt)
+            val sourceRect = Rect(0, sourceY, source.width, sourceY + height)
+            val destinationRect = Rect(0, destinationY, source.width, destinationY + height)
 
-        if (!data.startsWith("#v4|")) {
-            throw IOException("Invalid DRM data (does not start with expected magic bytes): $data")
+            canvas.drawBitmap(source, sourceRect, destinationRect, null)
+            sourceY += height
         }
 
-        var sy = 0
-        for (t in data.split('|').drop(1)) {
-            val (dy, height) = t.split('-').map(String::toInt)
-            val srcRect = Rect(0, sy, bitmap.width, sy + height)
-            val dstRect = Rect(0, dy, bitmap.width, dy + height)
-
-            canvas.drawBitmap(bitmap, srcRect, dstRect, null)
-            sy += height
-        }
-
-        return Buffer().apply {
-            result.compress(Bitmap.CompressFormat.JPEG, COMPRESS_QUALITY, outputStream())
-        }
+        return result
     }
 
-    private fun ByteArray.decodeXorCipher(key: String): ByteArray {
-        val k = key.encodeToByteArray()
-
-        return this.mapIndexed { i, b ->
-            (b.toInt() xor k[i % k.size].toInt()).toByte()
-        }
-            .toByteArray()
-    }
-
-    companion object {
-        const val DRM_DATA_KEY = "drm_data"
-    }
+    private val drmVersion = "#v4|"
+    private val decryptionKey = "3141592653589793"
 }
-
-private const val COMPRESS_QUALITY = 100
-private const val DECRYPTION_KEY = "3141592653589793"
