@@ -12,7 +12,9 @@ import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.source.model.getUrlWithoutDomain
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
@@ -134,18 +136,32 @@ abstract class TheGioiTruyen : KeiSource() {
         val altName = document.selectFirst(".tgt-info-origin")?.text()
         val mangaTitle = document.selectFirst("h1.tgt-info-title")?.text()
             ?: document.selectFirst("p.tgt-sidebar-title")!!.text()
-        val mangaDescription = buildString {
-            if (altName != null) append("Tên khác: $altName \n\n")
-            append(document.selectFirst(".tgt-desc")?.wholeText()?.trim())
-        }.trim()
+        val altTitles = altName.orEmpty().split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(mangaTitle.trim(), ignoreCase = true) }
+            .distinct()
+        val genres = document.select("a.tgt-genre-tag").map { it.text() }
 
         return SManga(
             url = manga.url,
             title = mangaTitle,
             memo = manga.memo,
             thumbnailUrl = document.selectFirst(".tgt-info-thumb img")?.attr("abs:src"),
-            description = mangaDescription,
-            genres = document.select("a.tgt-genre-tag").map { it.text() },
+            altTitles = altTitles,
+            description = MarkdownDescription.Builder()
+                .description(document.selectFirst(".tgt-desc")?.wholeText())
+                .build(),
+            genres = genres,
+            originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+            extraInfo = document.select(".tgt-meta-table tr").mapNotNull { row ->
+                val label = row.selectFirst("th")?.text()?.lowercase() ?: return@mapNotNull null
+                val value = row.selectFirst("td")?.text()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                when {
+                    "số chapter" in label -> SManga.ExtraInfo("Số chương", value)
+                    "cập nhật" in label -> SManga.ExtraInfo("Cập nhật", value)
+                    else -> null
+                }
+            },
             author = document.selectFirst("th:contains(Tác giả) + td")?.text(),
             status = parseStatus(document.selectFirst("th:contains(Tình trạng) + td")?.text()),
         )
