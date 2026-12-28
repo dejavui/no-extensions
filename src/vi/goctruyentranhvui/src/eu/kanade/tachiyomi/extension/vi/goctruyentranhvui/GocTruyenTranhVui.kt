@@ -153,15 +153,32 @@ abstract class GocTruyenTranhVui :
     ): SMangaUpdate = SMangaUpdate(
         manga = {
             if (fetchDetails) {
-                client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).use { response ->
-                    parseMangaDetails(response.asJsoup(), response.request.url, manga.url)
+                client.get(
+                    getMangaUrl(manga).toHttpUrl(),
+                    Fetch.DOCUMENT,
+                ).use { response ->
+                    parseMangaDetails(
+                        response.asJsoup(),
+                        response.request.url,
+                        manga.url,
+                    )
                 }
             } else {
+                if (fetchChapters) {
+                    client.get(
+                        getMangaUrl(manga).toHttpUrl(),
+                        Fetch.DOCUMENT,
+                    ).close()
+                }
                 manga
             }
         },
         chapters = {
-            if (fetchChapters) parseChapterList(manga) else chapters
+            if (fetchChapters) {
+                parseChapterList(manga)
+            } else {
+                chapters
+            }
         },
     )
 
@@ -220,7 +237,6 @@ abstract class GocTruyenTranhVui :
     private val ratingRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*/\s*5""")
 
     private suspend fun parseChapterList(manga: SManga): List<SChapter> {
-        client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).close()
         val mangaId = manga.url.substringBefore(':')
         val slug = manga.url.substringAfter(':')
         val result = client.get("$baseUrl/api/comic/$mangaId/chapter?limit=-1", xhrHeaders, Fetch.XHR)
