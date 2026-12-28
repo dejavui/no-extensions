@@ -12,10 +12,10 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
-import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -87,7 +87,7 @@ abstract class ViTruyen : KeiSource() {
         val res = response.parseAs<Data>()
         val manga = res.items.map {
             SManga(
-                url = getUrlWithoutDomain(baseUrl + it.slug),
+                url = if (it.slug.startsWith("/")) it.slug else "/${it.slug}",
                 title = it.name,
                 thumbnailUrl = it.image,
             )
@@ -127,11 +127,9 @@ abstract class ViTruyen : KeiSource() {
         return SManga(
             url = mangaUrl,
             title = hero.selectFirst("h1")?.text()!!,
-            thumbnailUrl = hero.selectFirst("img")?.attr("abs:src"),
+            altTitles = listOfNotNull(alternativeName?.text()),
+            thumbnailUrl = hero.selectFirst("img")?.absUrl("src"),
             description = buildString {
-                alternativeName?.text()?.let {
-                    append("Tên khác: ", it, "\n\n")
-                }
                 hero.selectFirst(".v2-creator-rich-content")?.wholeText()?.trim()?.let {
                     append(it)
                 }
@@ -146,6 +144,12 @@ abstract class ViTruyen : KeiSource() {
                 hero.selectFirst("span:contains(Hoàn thành)") != null -> SManga.Status.COMPLETED
                 else -> SManga.Status.UNKNOWN
             },
+            stats = SManga.Stats(
+                views = hero.selectFirst("span:has(i.fa-eye)")?.text()?.parseCount(),
+            ),
+            extraInfo = listOfNotNull(
+                SManga.ExtraInfo("Nhóm dịch", hero.selectFirst(".mt-4:contains(Nhóm dịch) a")?.text()),
+            ),
         )
     }
 
@@ -169,7 +173,7 @@ abstract class ViTruyen : KeiSource() {
         }
 
         SChapter(
-            url = getUrlWithoutDomain(element.absUrl("href")),
+            url = element.attr("href"),
             name = chapterName,
             dateUpload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone),
         )

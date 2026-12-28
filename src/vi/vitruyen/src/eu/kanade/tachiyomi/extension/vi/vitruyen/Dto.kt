@@ -8,15 +8,15 @@ class Data(
     val items: List<EntryItem> = emptyList(),
     @SerialName("total_pages") val totalPages: Int = 0,
     val page: Int = 0,
-    @SerialName("filter_options") val filterOptions: FilterOptions? = null,
+    @SerialName("filter_options") val filterOptions: FilterOptions?,
 )
 
 @Serializable
 class EntryItem(
     val slug: String,
     val name: String,
-    val image: String? = null,
-    @SerialName("chapter_name") val chapterName: String? = null,
+    val image: String?,
+    @SerialName("chapter_name") val chapterName: String?,
 )
 
 @Serializable
