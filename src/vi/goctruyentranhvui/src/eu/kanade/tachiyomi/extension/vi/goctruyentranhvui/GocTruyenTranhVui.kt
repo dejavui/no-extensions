@@ -150,20 +150,44 @@ abstract class GocTruyenTranhVui :
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate = SMangaUpdate(
-        manga = {
-            if (fetchDetails) {
-                client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).use { response ->
-                    parseMangaDetails(response.asJsoup(), response.request.url, manga.url)
-                }
-            } else {
-                manga
+    ): SMangaUpdate {
+        var fetchedResponseUrl: HttpUrl? = null
+        var fetchedDocument: Document? = null
+
+        suspend fun getDocument(): Pair<Document, HttpUrl> {
+            val doc = fetchedDocument
+            val url = fetchedResponseUrl
+            if (doc != null && url != null) {
+                return doc to url
             }
-        },
-        chapters = {
-            if (fetchChapters) parseChapterList(manga) else chapters
-        },
-    )
+            return client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).use { response ->
+                val d = response.asJsoup()
+                val u = response.request.url
+                fetchedDocument = d
+                fetchedResponseUrl = u
+                d to u
+            }
+        }
+
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails) {
+                    val (doc, url) = getDocument()
+                    parseMangaDetails(doc, url, manga.url)
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                if (fetchChapters) {
+                    getDocument()
+                    parseChapterList(manga)
+                } else {
+                    chapters
+                }
+            },
+        )
+    }
 
     private fun parseMangaDetails(document: Document, requestUrl: HttpUrl, existingUrl: String? = null): SManga {
         val title = document.select(".v-card-title").text()
@@ -220,9 +244,10 @@ abstract class GocTruyenTranhVui :
     private val ratingRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*/\s*5""")
 
     private suspend fun parseChapterList(manga: SManga): List<SChapter> {
+        getToken()
         val mangaId = manga.url.substringBefore(':')
         val slug = manga.url.substringAfter(':')
-        val result = client.get("$baseUrl/api/comic/$mangaId/chapter?limit=-1", xhrHeaders, Fetch.XHR)
+        val result = client.get("$baseUrl/api/comic/$mangaId/chapter?limit=-1", xhrHeaders, Fetch.XHR.from(getMangaUrl(manga)))
             .parseAs<ResultDto<ChapterListDto>>()
 
         val chapters = result.result?.chapters ?: throw Exception(result.errorMessage ?: "Phiên làm việc đã hết hạn, vui lòng tải lại.")
