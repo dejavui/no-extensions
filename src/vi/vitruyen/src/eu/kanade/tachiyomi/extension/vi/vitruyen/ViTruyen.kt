@@ -124,6 +124,7 @@ abstract class ViTruyen : KeiSource() {
     private fun parseMangaDetails(mangaUrl: String, document: Document): SManga {
         val hero = document.selectFirst(".v2-detail-hero")!!
         val alternativeName = hero.selectFirst(".mt-4:contains(Tên khác) p")
+        val scanlators = hero.selectFirst(".mt-4:contains(Nhóm dịch) a")?.text()
         return SManga(
             url = mangaUrl,
             title = hero.selectFirst("h1")?.text()!!,
@@ -148,7 +149,7 @@ abstract class ViTruyen : KeiSource() {
                 views = hero.selectFirst("span:has(i.fa-eye)")?.text()?.parseCount(),
             ),
             extraInfo = listOfNotNull(
-                SManga.ExtraInfo("Nhóm dịch", hero.selectFirst(".mt-4:contains(Nhóm dịch) a")?.text()),
+                SManga.ExtraInfo("Nhóm dịch", scanlators),
             ),
         )
     }
@@ -160,6 +161,8 @@ abstract class ViTruyen : KeiSource() {
         val isUnlocked = element.select("i.fa-unlock, i.fa-check").isNotEmpty() ||
             element.text().contains("Đã mở")
         val isFree = element.text().contains("Miễn phí")
+
+        val scanlators = document.selectFirst(".v2-detail-hero")?.selectFirst(".mt-4:contains(Nhóm dịch) a")?.text()
 
         val chapterName = buildString {
             append(rawName)
@@ -175,6 +178,7 @@ abstract class ViTruyen : KeiSource() {
         SChapter(
             url = element.attr("href"),
             name = chapterName,
+            scanlators = listOfNotNull(scanlators),
             dateUpload = dateFormat.tryParseDate(element.select(".tabular-nums").text(), vietnamZone),
         )
     }
